@@ -1,4 +1,4 @@
-// Firmware do Micromouse (ESP32-DEVKIT-V1).
+ // Firmware do Micromouse (ESP32-DEVKIT-V1).
 //
 // Lê os sensores, monitora a bateria, aciona os motores (limitados a 5 V) e
 // envia a telemetria pelo Wi-Fi. Na corrida automática, o modo automático
@@ -29,7 +29,8 @@
 //   F  anda 1 célula      3  anda 3 células       (CT-SE05)
 //   <  gira 90° à esquerda   >  90° à direita   U  meia-volta   (CT-SE06)
 //   #  gira 360° no próprio eixo (4 x 90° à esquerda): volta para onde estava
-//   ( / )  largura do eixo -5 / +5 mm (girou menos que o pedido: aumente)
+//   ( / )  giro de 90 a esquerda: largura do eixo -1% / +1% (girou menos: aumente)
+//   { / }  o mesmo girando a direita (teste com < e >)
 //   O  liga/desliga o log do controle (CSV a cada 50 ms, CT-SE07)
 //   K  parâmetros do controle e referências da calibração das paredes
 //   + / -  PWM máximo do movimento (0 a 255, passos de 5; padrão 20)
@@ -38,8 +39,9 @@
 //   J  teste da curva: anda 1 célula, vira à direita e anda 1 (lógica da corrida)
 //   Z  calibra o giro de cada lado: de frente para uma parede, 360 à direita e à esquerda
 //   X  corrida daqui: modo automático de (2,1) virado para o Oeste até a chegada (4x4)
-//   R  calibra o giro sem BNO085: de frente para uma parede, gira ~1,5 volta
-//      e mede a largura efetiva do eixo pelo sensor da frente (salva na flash)
+//   R  calibra o giro sem BNO085: num beco, gira ~1,5 volta à esquerda e ~1,5
+//      à direita e mede a largura efetiva do eixo em cada sentido pelo desenho
+//      das paredes (salva eixoE e eixoD na flash, as que o rumo usa)
 #include <Arduino.h>
 #include <ArduinoOTA.h>
 #include <Wire.h>
@@ -53,6 +55,7 @@
 #include "controle_movimento.h"
 #include "calibracao_giro.h"
 #include "filtro_distancia.h"
+#include "filtro_encoder.h"
 #include "labirinto.h"
 #include "log_erros.h"
 #include "modo_automatico.h"
@@ -113,6 +116,18 @@ void servicoDuranteMovimento();
 // (sensores, bateria, telemetria, console, OTA) enquanto o robô se move.
 class HardwareReal : public HardwareRobo
 {
+    FiltroEncoder filtroEncoderE_, filtroEncoderD_;
+    uint32_t saltosAvisadosE_ = 0, saltosAvisadosD_ = 0;
+    void avisarSalto(const char *roda, const FiltroEncoder &f, uint32_t &avisados)
+    {
+        if (f.saltos() != avisados)
+        {
+            avisados = f.saltos();
+            console.printf(">>> encoder %s: salto impossivel descartado (ruido), %lu no total\n", roda,
+                           (unsigned long)avisados);
+        }
+    }
+
 public:
     EntradaMovimento ler() override
     {
@@ -122,10 +137,14 @@ public:
         EntradaMovimento e = {};
         e.agora_ms = millis();
         float media = controle.parametros().pulsosPorMm;
-        e.encoderEsquerdo = ppmEsquerda > 0 ? (int32_t)lroundf(Encoders::esquerdo() * media / ppmEsquerda)
-                                            : Encoders::esquerdo();
-        e.encoderDireito = ppmDireita > 0 ? (int32_t)lroundf(Encoders::direito() * media / ppmDireita)
-                                          : Encoders::direito();
+        // Ruído nos encoders (28/11/2026: o direito pulou +3900 -> -1932 numa
+        // leitura e o robô girou atrás disso): saltos impossíveis não entram.
+        const int32_t brutoE = filtroEncoderE_.atualizar(Encoders::esquerdo(), e.agora_ms);
+        const int32_t brutoD = filtroEncoderD_.atualizar(Encoders::direito(), e.agora_ms);
+        avisarSalto("esquerdo", filtroEncoderE_, saltosAvisadosE_);
+        avisarSalto("direito", filtroEncoderD_, saltosAvisadosD_);
+        e.encoderEsquerdo = ppmEsquerda > 0 ? (int32_t)lroundf(brutoE * media / ppmEsquerda) : brutoE;
+        e.encoderDireito = ppmDireita > 0 ? (int32_t)lroundf(brutoD * media / ppmDireita) : brutoD;
         // Só yaw novo: logo depois de um reset o BNO085 diz que está ok, mas o
         // yaw fica parado até a primeira leitura e o robô pareceria não girar.
         e.yawOk = l.imuOk && millis() - l.imuUltimaLeituraMs < 100;
@@ -1030,22 +1049,18 @@ void calibrarEncoders()
 // Robô parado no centro da célula da largada (beco: paredes atrás e dos dois
 // lados). Gira devagar no lugar ~1,5 volta, guardando a diferença dos encoders
 // e as 3 distâncias; o desenho das paredes se repete a cada volta de verdade e
-// dá a largura efetiva do eixo (calibracao_giro.h). Salva na flash.
-void calibrarGiro()
+// dá a largura efetiva do eixo (calibracao_giro.h). sinal +1 gira à esquerda,
+// -1 à direita. Devolve a largura, ou 0 se não deu para medir.
+float calibrarGiroSentido(float sinal, float nominal)
 {
-    if (emCorrida || !bateria.presente())
-    {
-        console.println(emCorrida ? ">>> durante uma corrida, nao" : ">>> sem bateria, motores bloqueados");
-        return;
-    }
     static float diferenca[1024];
     static uint16_t dist[1024][3];
     ParametrosMovimento &par = controle.parametros();
-    const float nominal = par.larguraEixoMm;
+    const char *nome = sinal > 0 ? "esquerda" : "direita";
     const float total = giroNecessarioMm(nominal);
     aplicarPwmMaximo();
-    console.printf("\n>>> CALIBRACAO DO GIRO: 6 giros de 90 graus a esquerda no lugar (largura atual %.1f mm, 'p' "
-                   "para)\n", nominal);
+    console.printf("\n>>> CALIBRACAO DO GIRO: 6 giros de 90 graus a %s no lugar (largura atual %.1f mm, 'p' "
+                   "para)\n", nome, nominal);
     cancelarMovimento = false;
     EntradaMovimento e0 = hardware.ler();
     controle.reiniciar(e0, 0);
@@ -1059,10 +1074,12 @@ void calibrarGiro()
     // Algum sensor a menos de 15 mm: para antes de encostar (fios, cantos). Era 30: no beco,
     // 9 mm fora do centro, a frente passa a ~29 mm da parede do lado sem sair do lugar (24/11/2026).
     bool pertoDemais = false;
-    for (int quarto = 1; quarto <= 6 && d < total && fim == MOV_CONCLUIDO && !cancelarMovimento && !pertoDemais;
+    // 6 quartos dão 1,5 volta e o total pede um pouco mais (29/11/2026: faltaram
+    // 2 e 5 mm e a calibração não saiu): até 7, o laço para ao atingir o total.
+    for (int quarto = 1; quarto <= 7 && d < total && fim == MOV_CONCLUIDO && !cancelarMovimento && !pertoDemais;
          quarto++)
     {
-        controle.girar(quarto * 90.0f);
+        controle.girar(normalizarGraus(sinal * quarto * 90.0f));
         while (!controle.terminou() && n < 1024 && !cancelarMovimento)
         {
             EntradaMovimento e = hardware.ler();
@@ -1076,7 +1093,8 @@ void calibrarGiro()
             if (pertoDemais)
                 break;
             hardware.aplicar(controle.atualizar(e));
-            d = ((e.encoderDireito - e0.encoderDireito) - (e.encoderEsquerdo - e0.encoderEsquerdo)) / par.pulsosPorMm;
+            d = sinal * ((e.encoderDireito - e0.encoderDireito) - (e.encoderEsquerdo - e0.encoderEsquerdo)) /
+                par.pulsosPorMm;
             if (n == 0 || d >= diferenca[n - 1] + total / 1000) // ~1000 amostras no giro todo
             {
                 diferenca[n] = d;
@@ -1106,13 +1124,39 @@ void calibrarGiro()
         // A curva para analisar no computador: giro,<diferenca mm>,<frente mm>
         for (uint16_t i = 0; i < n; i++)
             console.printf("giro,%.1f,%u\n", diferenca[i], dist[i][LADO_FRONTAL]);
+        return 0;
+    }
+    console.printf(">>> %s: largura efetiva do eixo %.1f mm (era %.1f; erro entre as voltas %.1f mm) -> 90 graus = %.0f "
+                   "mm de diferenca dos encoders\n",
+                   nome, largura, nominal, erro, largura * 1.5708f);
+    return largura;
+}
+
+// Comando R: a mesma medida girando à esquerda e à direita (a roda que vai
+// para trás patina diferente). Salva as duas (eixoE, eixoD), que são as que o
+// rumo usa; uma que falhar não é salva e fica a anterior.
+void calibrarGiro()
+{
+    if (emCorrida || !bateria.presente())
+    {
+        console.println(emCorrida ? ">>> durante uma corrida, nao" : ">>> sem bateria, motores bloqueados");
         return;
     }
-    console.printf(">>> largura efetiva do eixo %.1f mm (era %.1f; erro entre as voltas %.1f mm) -> 90 graus = %.0f mm "
-                   "de diferenca dos encoders (salvo). Reposicione o robo.\n",
-                   largura, nominal, erro, largura * 1.5708f);
-    par.larguraEixoMm = largura;
-    preferencias.putFloat("eixo", largura);
+    ParametrosMovimento &par = controle.parametros();
+    float *largura[2] = {&par.larguraEixoEsquerdaMm, &par.larguraEixoDireitaMm};
+    const char *chave[2] = {"eixoE", "eixoD"};
+    for (int lado = 0; lado < 2 && !cancelarMovimento; lado++)
+    {
+        float nominal = *largura[lado] > 0 ? *largura[lado] : par.larguraEixoMm;
+        float l = calibrarGiroSentido(lado == 0 ? 1 : -1, nominal);
+        if (l > 0)
+        {
+            *largura[lado] = l;
+            preferencias.putFloat(chave[lado], l);
+        }
+    }
+    console.printf(">>> R pronto: largura esquerda %.1f, direita %.1f mm (salvas). Reposicione o robo.\n",
+                   par.larguraEixoEsquerdaMm, par.larguraEixoDireitaMm);
 }
 
 // ---------- corrida automática (#210, RF13-S) ----------
@@ -1206,6 +1250,20 @@ void passoAutomatico()
         console.printf(">>> modo automatico: %s -> %s\n", nomeEstado(antes), nomeEstado(agora));
     console.printf(">>> (%u,%u) %c %s passos=%u %s\n", mapaCorrida.x(), mapaCorrida.y(), letra(mapaCorrida.orientacao()),
                    nomeEstado(agora), modo.passos(), nomeMovimento(roboFisico.ultimoResultado()));
+    // Fase 0: o que o passo fez de verdade (onde e por que travou).
+    // Só registro novo: sem passo neste ciclo (calibrando, parado) ele seria o
+    // anterior, ou zerado logo depois do boot.
+    static uint32_t registroImpresso = 0;
+    const RegistroMovimento &r = roboFisico.ultimoRegistro();
+    if (r.numero != registroImpresso)
+    {
+        registroImpresso = r.numero;
+        console.printf(">>> mov %s %c ok=%d %s rumo=%.1f->%.1f enc=%ld/%ld rec=%u conf=%c fim=E%u/F%u/D%u t=%.1fs\n",
+                       nomeTipoMovimento(r.tipo), letra(r.pedido), r.ok, nomeMovimento(r.resultado), r.rumoAntes,
+                       r.rumoDepois, (long)r.pulsosE, (long)r.pulsosD, r.recuperacoes, r.conferencia ? r.conferencia : ' ',
+                       r.distanciasFim[0],
+                       r.distanciasFim[1], r.distanciasFim[2], r.duracaoMs / 1000.0f);
+    }
     if (agora == ESTADO_PARADO)
     {
         console.printf(">>> OBJETIVO: rota rapida de %u celulas, %u passos no total, %u viagens de exploracao\n",
@@ -1526,7 +1584,7 @@ void tratarComando(char c)
                                    sentido > 0 ? "frente" : "tras", lento ? "lento" : "rapido", (long)pulsos,
                                    (antes - menor) * 1000, maiorCorrente);
                 }
-        Motores::usarDecaimentoLento(false);
+        Motores::usarDecaimentoLento(true);
         console.println(">>> diagnostico concluido");
         break;
     }
@@ -1964,7 +2022,7 @@ void tratarComando(char c)
                     Motores::informarTensaoBateria(8.0f); // parar() não desliga a liberação
                     delay(300);
                 }
-        Motores::usarDecaimentoLento(false);
+        Motores::usarDecaimentoLento(true);
         Motores::definirFrequencia(20000);
         Motores::informarTensaoBateria(0);
         console.println(">>> variacoes concluidas");
@@ -2121,13 +2179,21 @@ void tratarComando(char c)
     }
     case '(':
     case ')':
+    case '{':
+    case '}':
     {
-        // Ajuste à mão da largura do eixo (giro sem BNO085): girou menos que o
-        // pedido, aumente; girou mais, diminua. Fica salvo na flash.
-        float &l = controle.parametros().larguraEixoMm;
-        l = fminf(fmaxf(l + (c == ')' ? 5 : -5), 50), 400);
-        preferencias.putFloat("eixo", l);
-        console.printf(">>> largura do eixo %.0f mm (salvo)\n", l);
+        // Ajuste à mão do giro de 90° (sem BNO085), um sentido por vez: ( ) a
+        // esquerda, { } a direita, 1% por toque (~0,9°). Girou menos que 90,
+        // aumente ( ) ou } ); girou mais, diminua. Mexe nas larguras por sentido
+        // (eixoE, eixoD), as que o rumo usa. Salvo na flash. Teste com < e >.
+        ParametrosMovimento &p = controle.parametros();
+        bool esquerda = c == '(' || c == ')';
+        float &l = esquerda ? p.larguraEixoEsquerdaMm : p.larguraEixoDireitaMm;
+        if (l <= 0)
+            l = p.larguraEixoMm;
+        l = fminf(fmaxf(l * (c == ')' || c == '}' ? 1.01f : 0.99f), 50), 400);
+        preferencias.putFloat(esquerda ? "eixoE" : "eixoD", l);
+        console.printf(">>> largura do eixo girando a %s %.1f mm (salvo)\n", esquerda ? "esquerda" : "direita", l);
         break;
     }
     case '+': mudarPwmMaximo(5); break;
@@ -2225,7 +2291,20 @@ void setup()
     controle.parametros().larguraEixoMm = preferencias.getFloat("eixo", controle.parametros().larguraEixoMm);
     // O robô montado não cabe girando no centro com parede do lado da varredura
     // (labirinto novo, (1,1), 24/11/2026): gira 18 mm afastado dela.
-    controle.parametros().afastarNaVarreduraMm = 18;
+    // Giro de 90° no lugar, o calibrado na bancada (pedido da equipe,
+    // 29/11/2026): a manobra de afastar (ré, 25°, diagonal, resto) girava aos
+    // pedaços e saía ~10° torta (corrida 829). Antes do giro, reto e no centro.
+    controle.parametros().afastarNaVarreduraMm = 0;
+    controle.parametros().alinharAntesDoGiro = true;
+    controle.parametros().pararReAoTravar = true;
+    controle.parametros().pararFrenteAoTravar = true;
+    controle.parametros().meiaVoltaGirando = true;
+    controle.parametros().chegadaPelaFrenteFaltaMaxMm = 45;
+    controle.parametros().colisaoLateralMm = 25;
+    controle.parametros().quaseNoRumoGraus = 3;
+    // Giro de 90° mais preciso (calibração por sentido, 29/11/2026): o padrão
+    // de 2° deixava cada giro parar entre 88 e 92°.
+    controle.parametros().toleranciaGiroGraus = 1;
     controle.parametros().larguraEixoDireitaMm = preferencias.getFloat("eixoD", 0);
     controle.parametros().larguraEixoEsquerdaMm = preferencias.getFloat("eixoE", 0);
     Encoders::iniciar();

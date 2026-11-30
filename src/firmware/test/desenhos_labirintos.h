@@ -57,6 +57,18 @@ static const char CORREDOR_RETO_ASCII[] = R"MAZE(+---+---+---+---+
 +---+---+---+---+
 )MAZE";
 
+// Só as bordas: nenhuma parede interna para os sensores verem.
+static const char ABERTO_4X4_ASCII[] = R"MAZE(+---+---+---+---+
+|               |
++   +   +   +   +
+|               |
++   +   +   +   +
+|               |
++   +   +   +   +
+|               |
++---+---+---+---+
+)MAZE";
+
 static const char BECO_LARGADA_ASCII[] = R"MAZE(+---+---+---+---+
 |               |
 +   +   +   +   +

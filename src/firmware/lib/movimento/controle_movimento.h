@@ -61,6 +61,30 @@ struct ParametrosMovimento
     // parede do lado da varredura é feito isso mais longe dela (RoboFisico::
     // girarPara). 0 = no centro (robô do simulador). O main.cpp liga.
     float afastarNaVarreduraMm = 0;
+    // Antes de cada giro de 90°, endireita pelos encoders (RoboFisico::
+    // endireitar) e avança se houver parede atrás. Só com os encoders
+    // calibrados por sentido: o main.cpp liga (pedido da equipe, 29/11/2026).
+    bool alinharAntesDoGiro = false;
+    // Robô de verdade (main.cpp liga, pedido da equipe, 29/11/2026, corrida 832):
+    // de ré, depois de sair do lugar, roda que para de girar = encostou: para na
+    // hora, sem reforço nem tranco (o tranco a 0,85 fazia a roda patinar e os
+    // encoders contavam o que o robô não andou).
+    bool pararReAoTravar = false;
+    // O mesmo andando para a frente: depois de sair do lugar, roda que para de
+    // girar com potência = resistência (pilastra, parede): para na hora e a
+    // recuperação assume (pedido da equipe, 30/11/2026).
+    bool pararFrenteAoTravar = false;
+    // Meia-volta (beco) girando dois 90° à esquerda, com persistência, em vez
+    // de ré; não deu, vai de ré (RoboFisico::meiaVoltaNoBeco).
+    bool meiaVoltaGirando = false;
+    // Parou pela parede da frente faltando mais que isso para o alvo: não
+    // chegou, é bloqueio. 0 = regra antiga (bloqueio só antes da meia célula).
+    float chegadaPelaFrenteFaltaMaxMm = 0;
+    // Andando, um lado com parede abaixo disso (mesmo com a repulsão) para o
+    // movimento como bloqueio. 0 = desligado (o main.cpp liga no robô).
+    uint16_t colisaoLateralMm = 0;
+    // Giro que trava é aceito se faltar até isso (RoboFisico::quaseNoRumo).
+    float quaseNoRumoGraus = 10;
     float ganhoGiro = 0.008f; // potência por grau de erro
     float toleranciaGiroGraus = 2;
     uint16_t assentarGiroMs = 80; // tempo parado dentro da tolerância
@@ -77,6 +101,10 @@ struct ParametrosMovimento
     float trancoForte = 0.85f;
     uint16_t trancoForteAposMs = 300;
     uint16_t trancoForteMs = 150;
+    // Pulso inicial de arranque nos giros (ms): vence o atrito estático das
+    // duas rodas juntas antes de uma esperar 120 ms pela outra (F1/F5).
+    uint16_t kickstartGiroMs = 20;
+    float kickstartGiroPotencia = 0.38f;
 
     uint16_t tempoMaximoMs = 4000; // por comando
     uint16_t tempoParadoMs = 800;  // com potência e sem pulsos nas duas rodas: bloqueado (colisão)
@@ -102,6 +130,15 @@ struct ParametrosMovimento
     // de distanciaMinimaFrenteGiroMm, sempre.
     uint16_t distanciaMinimaFrenteGiroMm = 15;
     float pivoMaximoMm = 10; // giros bons no labirinto: até ~8 mm
+    // Girando, um sensor do lado mais perto que isso de uma parede: o canto da
+    // frente vai encostar; para antes (no centro da célula os lados leem 58-71
+    // mm). 0 = só a frente vigia o giro. (Pedido da equipe, 25/11/2026: os
+    // sensores guiam a curva, não só o choque depois.)
+    uint16_t distanciaMinimaLadoGiroMm = 20;
+    // Andando, parede lateral mais perto que isso da referência (ou abaixo de
+    // 35 mm): ativa a correção lateral na hora, sem esperar estabilizarParedeMm,
+    // para repulsão imediata antes de raspar na parede/pilastra.
+    uint16_t distanciaPerigoLateralMm = 35;
 
     // Distâncias com o robô no centro da célula e parede do lado, medidas pela
     // calibração 'L' (#279). 0 = sem calibração: o controle usa só os encoders
@@ -176,6 +213,12 @@ public:
     // Maior variação do yaw aceita entre dois ciclos. Mais que isso é o
     // BNO085 reiniciando (o yaw volta com outra referência): o ciclo usa os encoders.
     static constexpr float SALTO_YAW_GRAUS = 20;
+    // pararReAoTravar: só depois de recuar isso (no arranque as rodas ainda não giram).
+    static constexpr float RE_SAIU_DO_LUGAR_MM = 15;
+    // Vigia lateral (colisaoLateralMm): só depois de andar isso e com o lado
+    // pelo menos COLISAO_APROXIMOU_MM mais perto que no começo do movimento.
+    static constexpr float COLISAO_DEPOIS_DE_MM = 20;
+    static const uint16_t COLISAO_APROXIMOU_MM = 5;
 
     // Zera a odometria: o robô aponta para rumoGraus agora (na largada, 0).
     void reiniciar(const EntradaMovimento &e, float rumoGraus = 0);
@@ -185,7 +228,10 @@ public:
     // controle corrige pela odometria.
     // corrigirPeloFundo: parado há tempo (leitura da frente assentada), uma
     // parede da frente células adiante corrige a distância (ver comecar()).
-    void andar(float mm, float rumoGraus, float lateralInicialMm = 0, bool corrigirPeloFundo = false);
+    // pararPelaFrente = false: passo de manobra, anda os mm pedidos mesmo com
+    // parede à frente (só a parada de segurança vale).
+    void andar(float mm, float rumoGraus, float lateralInicialMm = 0, bool corrigirPeloFundo = false,
+               bool pararPelaFrente = true);
     // Gira no lugar até o rumo.
     void girar(float rumoGraus);
     void parar() { estado_ = MOV_OCIOSO; }
@@ -260,4 +306,6 @@ private:
     bool usouFrente_ = false;
     bool usouFundo_ = false; // distância corrigida por uma parede mais adiante
     bool corrigirPeloFundo_ = false;
+    bool pararPelaFrente_ = true;
+    uint16_t distanciaInicio_[3] = {0, 0, 0}; // leituras no começo do movimento (vigia lateral)
 };

@@ -1,6 +1,7 @@
 #include "motores.h"
 
 #include <Arduino.h>
+#include <esp_timer.h>
 
 #include "pinos.h"
 
@@ -19,6 +20,19 @@ float tensaoBateria = 0;
 uint32_t ultimaRampa = 0;
 bool ligado = false;
 float aplicadoE = 0, aplicadoD = 0;
+volatile int8_t sentidoD = 1; // quanto cada borda do encoder direito soma em contD (ver isrDireito)
+
+// Roda direita para a frente (logico > 0) ou para trás, já no sinal bruto de
+// contD (Encoders::INVERTE_DIREITO). Parada, fica o último: a roda ainda gira
+// um pouco por inércia.
+void marcarSentidoD(float logico)
+{
+    int8_t frente = Encoders::INVERTE_DIREITO ? -1 : 1;
+    if (logico > 0)
+        sentidoD = frente;
+    else if (logico < 0)
+        sentidoD = (int8_t)-frente;
+}
 
 float limitar(float v, float lim) { return v > lim ? lim : (v < -lim ? -lim : v); }
 
@@ -29,7 +43,10 @@ float aproximar(float atual, float alvo, float passo)
     return atual - passo < alvo ? alvo : atual - passo;
 }
 
-bool decaimentoLento = false;
+// Decaimento lento (Slow Decay / Brake) como padrão: conforme datasheet do
+// DRV8833 (SLVSAR1E), curto-circuitar os enrolamentos pelos MOSFETs no tempo
+// desligado do PWM dá muito mais torque e linearidade em baixa rotação nos N20.
+bool decaimentoLento = true;
 float tetoMotor = Motores::TENSAO_MAX_MOTOR_V;
 
 // Decaimento rápido: PWM numa entrada e 0 na outra (motor solto no intervalo).
@@ -60,6 +77,7 @@ void escrever()
     float maximo = Motores::pwmMaximo();
     aplicadoE = atualE * maximo * (Motores::INVERTE_ESQUERDO ? -1 : 1);
     aplicadoD = atualD * maximo * (Motores::INVERTE_DIREITO ? -1 : 1);
+    marcarSentidoD(atualD);
     aplicar(CANAL_E1, CANAL_E2, aplicadoE);
     aplicar(CANAL_D1, CANAL_D2, aplicadoD);
 }
@@ -72,7 +90,32 @@ float ppsE = 0, ppsD = 0;
 
 // Conta as duas bordas do canal A; o canal B diz o sentido.
 void IRAM_ATTR isrEsquerdo() { contE += (digitalRead(PINO_ENC_E_A) == digitalRead(PINO_ENC_E_B)) ? 1 : -1; }
-void IRAM_ATTR isrDireito() { contD += (digitalRead(PINO_ENC_D_A) == digitalRead(PINO_ENC_D_B)) ? 1 : -1; }
+// Direito: o canal B (D35) está com defeito e conta "para a frente" com a roda
+// em ré (corrida 810, 28/11/2026: motor a -0,60, encoder subindo, robô girando
+// para a direita e o rumo indo para a esquerda; parede falsa em (3,0)). O
+// sentido vem do motor. ponytail: erra as bordas da inércia logo depois de
+// inverter; volte ao canal B quando o fio do D35 for consertado.
+//
+// O canal A (D34, sem pull-up) também pega ruído do motor: na corrida 813
+// (28/11/2026) contou 1853 bordas em 0,5 s com o robô parado, no instante em
+// que o motor ligou. Na velocidade máxima a roda dá uma borda a cada ~300 us:
+// borda mais perto que BORDA_MINIMA_US da anterior, ou sem o nível do pino
+// mudar, é ruído.
+const uint32_t BORDA_MINIMA_US = 150;
+volatile uint32_t ultimaBordaD = 0;
+volatile int nivelD = -1;
+void IRAM_ATTR isrDireito()
+{
+    int nivel = digitalRead(PINO_ENC_D_A);
+    if (nivel == nivelD)
+        return;
+    uint32_t agora = (uint32_t)esp_timer_get_time();
+    if (agora - ultimaBordaD < BORDA_MINIMA_US)
+        return;
+    ultimaBordaD = agora;
+    nivelD = nivel;
+    contD += sentidoD;
+}
 } // namespace
 
 namespace Motores
@@ -177,6 +220,7 @@ void pwmBruto(float esquerdo, float direito)
     alvoE = alvoD = atualE = atualD = 0; // a rampa não mexe enquanto isso
     aplicadoE = limitar(esquerdo, 1) * (INVERTE_ESQUERDO ? -1 : 1);
     aplicadoD = limitar(direito, 1) * (INVERTE_DIREITO ? -1 : 1);
+    marcarSentidoD(direito);
     aplicar(CANAL_E1, CANAL_E2, aplicadoE);
     aplicar(CANAL_D1, CANAL_D2, aplicadoD);
 }
