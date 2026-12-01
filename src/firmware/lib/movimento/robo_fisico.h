@@ -139,6 +139,7 @@ public:
     // alcance contam; erro médio até 1,5 x a tolerância decide "girou" ou
     // "não girou" (numa leitura só, sem varredura: corrida 822).
     static const uint16_t ALCANCE_CONFIRMACAO_MM = 400;
+    static const uint16_t ALCANCE_NAO_GIROU_MM = 150; // hipótese "não girou": só parede da própria célula
     static constexpr float TOLERANCIA_CONFIRMACAO_MM = 30;
     static constexpr float ERRO_MAXIMO_CONFIRMACAO_MM = 150;
     // Mais longe que isso do centro (pelos encoders), sentir() não marca nada.
@@ -177,10 +178,14 @@ public:
     bool calibrar() override;
     void sentir(Labirinto &mapa) override;
     bool mover(Direcao d) override;
+    uint32_t agoraMs() override { return hw_.ler().agora_ms; }
     const RegistroMovimento &ultimoRegistro() const { return registro_; }
 
     // Movimentos soltos, para a bancada (CT-SE05 a CT-SE07) e para o mover().
     bool girarPara(float rumoGraus);
+    // Parede na frente, reto diante dela (até FRENTE_RETA_TOLERANCIA_MM da referência):
+    // chega aproximarAntesDoGiroMm além do centro. true se havia parede para se aproximar.
+    bool aproximarDaFrente();
     bool recuarCelula(Direcao atual);
     void endireitar();
     void centrarPelaFrente();
@@ -195,7 +200,13 @@ public:
     bool meiaVolta(float rumoGraus);
     // Uma célula de ré, sem girar (meia-volta num corredor, ver mover).
     // Recoloca no centro da célula pelo que os sensores veem.
-    void centralizarPelosSensores();
+    // limiteLateral: só corrige o lado acima disso (normal: CENTRALIZAR_LATERAL_MM).
+    void centralizarPelosSensores(float limiteLateral = CENTRALIZAR_LATERAL_MM);
+    // Recuperação da reta que bateu: o vão de passagem é estreito (~2 cm de cada
+    // lado), 15 mm fora já pega a pilastra; recentraliza a partir disso.
+    static constexpr float CENTRALIZAR_FINO_MM = 8;
+    // Antes do giro de 90°: frente até isso da referência do centro = robô reto diante dela.
+    static const uint16_t FRENTE_RETA_TOLERANCIA_MM = 15;
     // Parede na frente: alinha pela perpendicular e re-referencia o rumo.
     bool alinharPelaFrente();
     // De lado (+ = direita) sem mudar o rumo, em diagonal.
@@ -205,7 +216,7 @@ public:
     bool andarSoltando(float mm, float rumoGraus);
     // voltarSeFalhar: bloqueou no meio, volta ao ponto de partida (posição conhecida).
     bool andarMm(float mm, float rumoGraus, float lateralInicialMm = 0, bool corrigirPeloFundo = false,
-                 bool voltarSeFalhar = true);
+                 bool voltarSeFalhar = true, bool passagemLivre = false);
 
     // Direção física do robô agora, pelo rumo estimado.
     Direcao direcao() const { return direcaoDe(controle_.rumo(), inicial_); }
@@ -213,6 +224,19 @@ public:
     uint16_t recuperacoes() const { return recuperacoes_; } // voltas ao centro depois de bloqueio (RF16-S)
     uint16_t rumosCorrigidos() const { return rumosCorrigidos_; } // giros corrigidos pelos sensores
     uint16_t leiturasTortas() const { return leiturasTortas_; } // sentir() sem marcar, robô torto ou fora do centro
+    // Relocalização depois de um passo com problema (recuperação, giro que a
+    // conferência desfez ou não decidiu, bloqueio): o robô fica "em dúvida", e o
+    // próximo sentir() esquadreja pela parede da frente, centraliza e compara as
+    // paredes que vê com o mapa nos 4 rumos da célula (nunca troca de célula).
+    bool emDuvida() const { return duvida_; }
+    void marcarDuvida() { duvida_ = true; } // o próximo sentir() relocaliza
+    uint16_t relocalizacoes() const { return relocalizacoes_; } // pose do mapa corrigida pelas paredes
+    // Uma pose candidata: 3 leituras decididas que o mapa sabe e batem (acertos)
+    // ou não batem (erros). Pública para o teste.
+    void avaliarPose(const Labirinto &mapa, uint8_t x, uint8_t y, Direcao frente, const int8_t lido[3],
+                     uint8_t &acertos, uint8_t &erros) const;
+    // sentir() em dúvida sem decidir: depois de tantos, aceita a pose do mapa.
+    static const uint8_t DUVIDAS_MAX = 2;
     // Sem calibração da frente, a primeira parada no centro de uma célula com
     // parede na frente (pelos encoders) ensina a distância de referência.
     bool aprendeuFrente() const { return aprendeuFrente_; }
@@ -249,7 +273,11 @@ private:
     // tanto; a frente "vê longe" a partir de FRENTE_LONGE_MM.
     static constexpr float ALINHAR_SAIDA_MAX_GRAUS = 30;
     static constexpr float ALINHAR_SAIDA_PASSO_GRAUS = 5;
-    static const uint16_t FRENTE_LONGE_MM = 250;
+    // Além da parede da própria célula (o limiar do detector de parede). Era
+    // 250: saída para uma célula com parede no fim lê ~200-235 mm e o robô
+    // achava que não via a saída, girava procurando e saía torto (corrida das
+    // 19:14, 30/11/2026, beco (1,2): 34 s).
+    static const uint16_t FRENTE_LONGE_MM = 150;
     // Meia-volta que não mostra a saída: continua girando à esquerda até isso.
     static constexpr float PROCURAR_SAIDA_MAX_GRAUS = 120;
     // Depois de um giro de 90° para um lado livre, frente abaixo disso = giro
@@ -281,4 +309,12 @@ private:
     uint8_t vistaParede_[TOTAL_PAREDES] = {};
     uint8_t celulaX_ = 0, celulaY_ = 0;
     bool celulaConhecida_ = false; // celulaX_/Y_ valem (sentir desde o último mover)
+    bool duvida_ = false;
+    uint8_t duvidasSeguidas_ = 0;
+    uint16_t relocalizacoes_ = 0;
+    // 1 parede, 0 aberto, -1 não decide (fora do centro, pilastra).
+    void lerLados(const EntradaMovimento &e, int8_t lido[3]) const;
+    bool relocalizar(Labirinto &mapa); // false: continua em dúvida
+    bool foraDaPartida(const EntradaMovimento &e) const;
+    bool longitudinalPelaFrente(const EntradaMovimento &e, float &mm) const;
 };

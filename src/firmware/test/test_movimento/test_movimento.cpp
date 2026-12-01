@@ -1200,10 +1200,10 @@ void test_giro_incompleto_se_acerta_pela_frente_livre()
     TEST_ASSERT_FALSE(sim.colidiu());
 }
 
-// Corridas 174 e 176 (30/11/2026): sem a manobra de afastar, o giro de 90°
-// num canto saía colado na parede da frente e o canto pegava a pilastra.
-// Antes do giro, um recuo reto deixa FOLGA_FRENTE_GIRO_MM além do centro.
-void test_giro_a_direita_no_canto_recua_da_parede_da_frente_antes()
+// Corridas 198 e 200 (30/11/2026): na volta do beco, em (3,0) virado para o
+// Sul e centrado, o recuo reto antes do giro para o Oeste deixava o robô fora
+// do centro e a reta seguinte enganchava na pilastra. Giro no lugar, sem ré.
+void test_giro_no_canto_nao_da_re_antes()
 {
     Labirinto gab;
     carregarDesenho(ABERTO_4X4_ASCII, gab, LESTE);
@@ -1217,9 +1217,9 @@ void test_giro_a_direita_no_canto_recua_da_parede_da_frente_antes()
     c.reiniciar(sim.ler(), 0);
     const float x0 = sim.foraDoCentroX();
     TEST_ASSERT_TRUE(robo.girarPara(anguloDe(SUL, LESTE)));
-    TEST_ASSERT_LESS_OR_EQUAL_FLOAT(x0 - (RoboFisico::FOLGA_FRENTE_GIRO_MM - 6), sim.foraDoCentroX());
+    TEST_ASSERT_FLOAT_WITHIN(5, x0, sim.foraDoCentroX());
     TEST_ASSERT_FLOAT_WITHIN(ERRO_GIRO_GRAUS, anguloDe(SUL, LESTE), sim.rumoVerdadeiro());
-    // Girando à esquerda não recua (saía limpo sem recuo e torto com ele).
+    // Girando à esquerda também não.
     sim.colocar(3, 0, LESTE);
     c.reiniciar(sim.ler(), 0);
     const float x1 = sim.foraDoCentroX();
@@ -1527,6 +1527,513 @@ void test_kickstart_no_inicio_do_giro_vence_atrito_sem_esperar_120ms()
     TEST_ASSERT_TRUE(s.esquerdo <= -0.37f);
 }
 
+
+// Corrida 216 (30/11/2026): fisicamente em (3,0) virado para o Leste, o mapa
+// achava (2,1) virado para o Norte; (3,0) Leste batia 3 de 3. A relocalização
+// trocava de célula, mas isso também fazia pulos errados (corrida das 20:42:
+// de (2,1) para (1,2), na diagonal). Agora nunca troca de célula; a causa da
+// 216 (conferência "não girou" com uma parede só) foi corrigida à parte.
+static void prepararMapaDa216(Labirinto &mapa)
+{
+    mapa.iniciar(4, 4, LESTE);
+    mapa.marcarAberta(0, 0, LESTE);
+    mapa.marcarAberta(1, 0, LESTE);
+    mapa.marcarAberta(2, 0, LESTE);
+    mapa.marcarAberta(3, 0, NORTE);
+    mapa.marcarAberta(2, 0, NORTE);
+}
+
+void test_relocalizacao_nunca_troca_de_celula()
+{
+    Labirinto gab;
+    carregarDesenho(ABERTO_4X4_ASCII, gab, LESTE);
+    RoboFisicoSimulado sim(gab);
+    ControleMovimento c(parametrosCalibrados());
+    RoboFisico robo(sim, c, LESTE);
+    TEST_ASSERT_TRUE(robo.calibrar());
+    Labirinto mapa;
+    prepararMapaDa216(mapa);
+    // Última célula confirmada: (2,0), de onde saiu o giro para o Norte.
+    sim.colocar(2, 0, NORTE);
+    c.reiniciar(sim.ler(), anguloDe(NORTE, LESTE));
+    mapa.reposicionar(2, 0);
+    mapa.girar(NORTE);
+    robo.sentir(mapa);
+    sim.colocar(3, 0, LESTE);
+    c.reiniciar(sim.ler(), anguloDe(NORTE, LESTE)); // acha que olha para o Norte
+    mapa.reposicionar(2, 1);
+    mapa.girar(NORTE);
+    robo.marcarDuvida();
+    robo.sentir(mapa);
+    TEST_ASSERT_EQUAL(2, mapa.x());
+    TEST_ASSERT_EQUAL(1, mapa.y());
+    TEST_ASSERT_EQUAL(0, robo.relocalizacoes());
+}
+
+// Pose do mapa certa: a dúvida não troca nada.
+void test_duvida_com_a_pose_certa_nao_relocaliza()
+{
+    Labirinto gab;
+    carregarDesenho(ABERTO_4X4_ASCII, gab, LESTE);
+    RoboFisicoSimulado sim(gab);
+    ControleMovimento c(parametrosCalibrados());
+    RoboFisico robo(sim, c, LESTE);
+    TEST_ASSERT_TRUE(robo.calibrar());
+    sim.colocar(3, 0, LESTE);
+    c.reiniciar(sim.ler(), anguloDe(LESTE, LESTE));
+    Labirinto mapa;
+    prepararMapaDa216(mapa);
+    mapa.reposicionar(3, 0);
+    mapa.girar(LESTE);
+    robo.marcarDuvida();
+    robo.sentir(mapa);
+    TEST_ASSERT_EQUAL(3, mapa.x());
+    TEST_ASSERT_EQUAL(0, mapa.y());
+    TEST_ASSERT_EQUAL(LESTE, robo.direcao());
+    TEST_ASSERT_EQUAL(0, robo.relocalizacoes());
+    TEST_ASSERT_FALSE(robo.emDuvida());
+}
+
+// Corrida das 18:02 (30/11/2026): num beco novo, (1,2), com nada conhecido
+// para conferir, o beco antigo (3,2) batia 3 de 3 e o robô "teleportou" para
+// lá. (3,2) não é alcançável de (2,2), a última confirmada: parede no meio.
+static const char DOIS_BECOS[] = R"MAZE(+---+---+---+---+
+|               |
++   +---+   +---+
+|   |       |   |
++   +---+   +   +
+|               |
++   +   +   +   +
+|               |
++---+---+---+---+
+)MAZE";
+
+void test_beco_novo_nao_vira_o_beco_antigo()
+{
+    Labirinto gab;
+    TEST_ASSERT_TRUE(carregar(DOIS_BECOS, gab, LESTE));
+    RoboFisicoSimulado sim(gab);
+    ControleMovimento c(parametrosCalibrados());
+    RoboFisico robo(sim, c, LESTE);
+    TEST_ASSERT_TRUE(robo.calibrar());
+    Labirinto mapa;
+    mapa.iniciar(4, 4, LESTE);
+    mapa.marcarParede(3, 2, OESTE); // o beco (3,2), já explorado
+    mapa.marcarParede(3, 2, NORTE);
+    mapa.marcarAberta(3, 2, SUL);
+    sim.colocar(2, 2, NORTE);
+    c.reiniciar(sim.ler(), anguloDe(NORTE, LESTE));
+    mapa.reposicionar(2, 2);
+    mapa.girar(NORTE);
+    robo.sentir(mapa); // (2,2) confirmada
+    sim.colocar(1, 2, OESTE);
+    c.reiniciar(sim.ler(), anguloDe(OESTE, LESTE));
+    mapa.reposicionar(1, 2);
+    mapa.girar(OESTE);
+    robo.marcarDuvida();
+    robo.sentir(mapa);
+    TEST_ASSERT_EQUAL(1, mapa.x());
+    TEST_ASSERT_EQUAL(2, mapa.y());
+    TEST_ASSERT_EQUAL(OESTE, robo.direcao());
+    TEST_ASSERT_EQUAL(0, robo.relocalizacoes());
+}
+
+// 30/11/2026, 18:15, (2,2): o robô parou a 27 mm da parede da frente (o
+// freio só agia a 25 mm, encostado) e ficou empurrando. Qualquer avanço,
+// mesmo uma manobra que não para pela frente, freia antes de passar do centro
+// mais que folgaFrenteAndandoMm.
+void test_manobra_para_a_frente_freia_antes_da_parede()
+{
+    Labirinto gab;
+    carregarDesenho(ABERTO_4X4_ASCII, gab, LESTE);
+    RoboFisicoSimulado sim(gab);
+    ParametrosMovimento p = parametrosCalibrados();
+    // No simulador a frente no centro lê 39 mm (no robô, ~55): folga menor
+    // para o freio novo (34 mm) ficar longe do antigo (25 mm).
+    p.folgaFrenteAndandoMm = 5;
+    ControleMovimento c(p);
+    sim.colocar(3, 0, LESTE); // borda do Leste na frente
+    c.reiniciar(sim.ler(), 0);
+    c.andar(80, 0, 0, false, false); // manobra: anda os 80 mm pedidos
+    for (int i = 0; i < 20000 && !c.terminou(); i++)
+        sim.aplicar(c.atualizar(sim.ler()));
+    TEST_ASSERT_FALSE(sim.colidiu());
+    TEST_ASSERT_LESS_OR_EQUAL_FLOAT(22, sim.foraDoCentroX()); // sem o freio novo: 24,4
+}
+
+// Esquadro pela frente começando colado na parede: volta ao centro antes de
+// varrer (antes raspava o nariz e zerava o rumo torto).
+void test_esquadro_pela_frente_colado_na_parede_nao_bate()
+{
+    Labirinto gab;
+    carregarDesenho(ABERTO_4X4_ASCII, gab, LESTE);
+    RoboFisicoSimulado sim(gab);
+    ControleMovimento c(parametrosCalibrados());
+    RoboFisico robo(sim, c, LESTE);
+    TEST_ASSERT_TRUE(robo.calibrar());
+    sim.colocar(3, 0, NORTE, 0, -90); // virado para o Leste
+    c.reiniciar(sim.ler(), 0);
+    c.andar(28, 0, 0, false, false);
+    for (int i = 0; i < 20000 && !c.terminou(); i++)
+        sim.aplicar(c.atualizar(sim.ler()));
+    robo.alinharPelaFrente();
+    TEST_ASSERT_FALSE(sim.colidiu());
+    TEST_ASSERT_FLOAT_WITHIN(ERRO_GIRO_GRAUS, 0, sim.rumoVerdadeiro());
+    TEST_ASSERT_FLOAT_WITHIN(ERRO_GIRO_GRAUS, 0, c.rumo());
+}
+
+// Pedido da equipe (30/11/2026): em (3,0), virado para o Sul, chega um pouco
+// mais perto da parede da frente antes do giro de 90° para o Oeste.
+void test_aproxima_da_parede_antes_do_giro_no_canto()
+{
+    Labirinto gab;
+    carregarDesenho(ABERTO_4X4_ASCII, gab, LESTE);
+    RoboFisicoSimulado sim(gab);
+    ParametrosMovimento p = parametrosCalibrados();
+    p.alinharAntesDoGiro = true;
+    ControleMovimento c(p);
+    RoboFisico robo(sim, c, LESTE);
+    TEST_ASSERT_TRUE(robo.calibrar());
+    sim.colocar(3, 0, SUL);
+    c.reiniciar(sim.ler(), anguloDe(SUL, LESTE));
+    TEST_ASSERT_TRUE(robo.aproximarDaFrente());
+    TEST_ASSERT_FLOAT_WITHIN(4, -(float)p.aproximarAntesDoGiroMm, sim.foraDoCentroY());
+    TEST_ASSERT_FALSE(sim.colidiu());
+    TEST_ASSERT_TRUE(robo.girarPara(anguloDe(OESTE, LESTE)));
+    TEST_ASSERT_FLOAT_WITHIN(ERRO_GIRO_GRAUS, 0, normalizarGraus(sim.rumoVerdadeiro() - anguloDe(OESTE, LESTE)));
+}
+
+// Giro que prende com o rumo dos encoders errado: volta a encarar a parede,
+// esquadreja por ela (zera o rumo) e termina no rumo certo.
+void test_giro_preso_usa_a_parede_da_frente_de_referencia()
+{
+    Labirinto gab;
+    carregarDesenho(ABERTO_4X4_ASCII, gab, LESTE);
+    RoboFisicoSimulado sim(gab);
+    sim.yawOk = false;
+    ParametrosMovimento p = parametrosCalibrados();
+    p.alinharAntesDoGiro = true;
+    ControleMovimento c(p);
+    RoboFisico robo(sim, c, LESTE);
+    TEST_ASSERT_TRUE(robo.calibrar());
+    sim.colocar(3, 0, SUL, 0, 8); // 8° torto, e os encoders acham que está reto
+    c.reiniciar(sim.ler(), anguloDe(SUL, LESTE));
+    sim.rodasPresasAte = sim.agora() + 1000; // o primeiro giro prende (bloqueio: 800 ms)
+    TEST_ASSERT_TRUE(robo.girarPara(anguloDe(OESTE, LESTE)));
+    // Sem a parede de referência termina 9,9° torto (o erro dos encoders fica).
+    TEST_ASSERT_FLOAT_WITHIN(6, 0, normalizarGraus(sim.rumoVerdadeiro() - anguloDe(OESTE, LESTE)));
+}
+
+// Preso torto dentro de (2,2), olhando para a parede do Leste e achando que
+// olha para o Oeste (livre): a frente vê parede na distância do centro, mas as
+// leituras cabem em (2,2) virado para o Leste. Não conta (1,2).
+void test_ja_na_seguinte_exige_lado_conhecido_da_seguinte()
+{
+    Labirinto gab;
+    TEST_ASSERT_TRUE(carregar(DOIS_BECOS, gab, LESTE));
+    RoboFisicoSimulado sim(gab);
+    sim.yawOk = false;
+    ParametrosMovimento p = parametrosCalibrados();
+    p.alinharAntesDoGiro = true;
+    p.chegadaPelaFrenteFaltaMaxMm = 45;
+    ControleMovimento c(p);
+    RoboFisico robo(sim, c, LESTE);
+    TEST_ASSERT_TRUE(robo.calibrar());
+    Labirinto mapa;
+    mapa.iniciar(4, 4, LESTE);
+    sim.colocar(2, 2, OESTE);
+    c.reiniciar(sim.ler(), anguloDe(OESTE, LESTE));
+    mapa.reposicionar(2, 2);
+    mapa.girar(OESTE);
+    robo.sentir(mapa); // (2,2): o Oeste é livre
+    sim.colocar(2, 2, LESTE); // de verdade olha para a parede do Leste...
+    c.reiniciar(sim.ler(), anguloDe(OESTE, LESTE)); // ...e acha que olha para o Oeste
+    const bool ok = robo.mover(OESTE);
+    if (sim.celulaX() == 2)
+        TEST_ASSERT_FALSE_MESSAGE(ok, "contou (1,2) sem sair de (2,2)");
+}
+
+// Corrida das 19:04 (30/11/2026): o giro preso levou o robô de verdade para o
+// beco (1,2) e o mapa ficou em (2,2); ele bateu na parede Oeste do beco por
+// minutos. As 3 paredes não cabem em (2,2) em rumo nenhum: conta (1,2).
+void test_ja_na_seguinte_quando_as_paredes_nao_cabem_na_partida()
+{
+    Labirinto gab;
+    TEST_ASSERT_TRUE(carregar(DOIS_BECOS, gab, LESTE));
+    RoboFisicoSimulado sim(gab);
+    sim.yawOk = false;
+    ParametrosMovimento p = parametrosCalibrados();
+    p.alinharAntesDoGiro = true;
+    p.chegadaPelaFrenteFaltaMaxMm = 45;
+    ControleMovimento c(p);
+    RoboFisico robo(sim, c, LESTE);
+    TEST_ASSERT_TRUE(robo.calibrar());
+    Labirinto mapa;
+    mapa.iniciar(4, 4, LESTE);
+    sim.colocar(2, 2, OESTE);
+    c.reiniciar(sim.ler(), anguloDe(OESTE, LESTE));
+    mapa.reposicionar(2, 2);
+    mapa.girar(OESTE);
+    robo.sentir(mapa); // (2,2): Oeste, Norte e Sul livres
+    sim.colocar(1, 2, OESTE); // as manobras o levaram para o beco sem contar
+    c.reiniciar(sim.ler(), anguloDe(OESTE, LESTE));
+    TEST_ASSERT_TRUE(robo.mover(OESTE));
+    TEST_ASSERT_EQUAL(1, sim.celulaX());
+}
+
+// Corrida das 19:14 (30/11/2026): no beco (1,2) a meia-volta deu certo (frente
+// 200 mm, vendo a parede do fim de (2,2)), mas a saída só valia vendo 250 mm:
+// achou que não via, girou procurando até 120°, raspou e saiu torto (34 s).
+// Saída = a frente ver além da parede da própria célula.
+void test_meia_volta_no_beco_ve_a_saida_com_parede_na_celula_seguinte()
+{
+    Labirinto gab;
+    TEST_ASSERT_TRUE(carregar(DOIS_BECOS, gab, LESTE));
+    RoboFisicoSimulado sim(gab);
+    sim.yawOk = false;
+    ParametrosMovimento p = parametrosCalibrados();
+    p.alinharAntesDoGiro = true;
+    ControleMovimento c(p);
+    RoboFisico robo(sim, c, LESTE);
+    TEST_ASSERT_TRUE(robo.calibrar());
+    sim.colocar(1, 2, OESTE);
+    c.reiniciar(sim.ler(), anguloDe(OESTE, LESTE));
+    const uint32_t t0 = sim.agora();
+    TEST_ASSERT_TRUE(robo.meiaVoltaNoBeco());
+    TEST_ASSERT_FLOAT_WITHIN(ERRO_GIRO_GRAUS, 0, normalizarGraus(sim.rumoVerdadeiro() - anguloDe(LESTE, LESTE)));
+    TEST_ASSERT_FLOAT_WITHIN(ERRO_GIRO_GRAUS, 0, normalizarGraus(c.rumo() - anguloDe(LESTE, LESTE)));
+    TEST_ASSERT_FALSE(sim.colidiu());
+    TEST_ASSERT_LESS_THAN_UINT32(20000, sim.agora() - t0);
+}
+
+// Corrida das 19:24 (30/11/2026): voltando para (2,0) virado para o Oeste,
+// parou 43 mm além do centro; sem parede na célula e com a odometria acima de
+// 30 mm (desconfiada), girou fora do centro e pegou a pilastra. A parede da
+// borda, duas células adiante, dá a posição: volta ao centro antes do giro.
+void test_volta_ao_centro_pela_parede_distante_antes_do_giro()
+{
+    Labirinto gab;
+    carregarDesenho(ABERTO_4X4_ASCII, gab, LESTE);
+    RoboFisicoSimulado sim(gab);
+    sim.yawOk = false;
+    ParametrosMovimento p = parametrosCalibrados();
+    p.alinharAntesDoGiro = true;
+    ControleMovimento c(p);
+    RoboFisico robo(sim, c, LESTE);
+    TEST_ASSERT_TRUE(robo.calibrar());
+    sim.colocar(2, 0, NORTE, -43, 90); // virado para o Oeste, 43 mm a oeste do centro
+    c.reiniciar(sim.ler(), anguloDe(OESTE, LESTE));
+    Labirinto mapa;
+    mapa.iniciar(4, 4, LESTE);
+    mapa.reposicionar(2, 0);
+    mapa.girar(OESTE);
+    robo.sentir(mapa);
+    // Medido pela borda distante, já no sentir() volta ao centro (corrida das 19:55).
+    TEST_ASSERT_FLOAT_WITHIN(12, 0, sim.foraDoCentroX());
+    TEST_ASSERT_TRUE(robo.mover(NORTE));
+    TEST_ASSERT_EQUAL(1, sim.celulaY());
+    TEST_ASSERT_FLOAT_WITHIN(12, 0, sim.foraDoCentroX());
+    TEST_ASSERT_FALSE(sim.colidiu());
+}
+
+// Corrida das 19:44 (30/11/2026): saiu do beco (1,2) para (2,2) com uma
+// recuperação na meia-volta. (2,2) era pouco conhecida e o beco, todo
+// conhecido, batia 3 de 3 virado para o Norte: a relocalização "voltou" o
+// robô para (1,2). Sem dúvida de rumo, o passo que andou vale.
+static const char BECO_E_SAIDA_FECHADA[] = R"MAZE(+---+---+---+---+
+|               |
++   +---+---+   +
+|   |       |   |
++   +---+   +   +
+|               |
++   +   +   +   +
+|               |
++---+---+---+---+
+)MAZE";
+
+void test_relocalizacao_nao_desfaz_o_passo_sem_duvida_de_rumo()
+{
+    Labirinto gab;
+    TEST_ASSERT_TRUE(carregar(BECO_E_SAIDA_FECHADA, gab, LESTE));
+    RoboFisicoSimulado sim(gab);
+    ControleMovimento c(parametrosCalibrados());
+    RoboFisico robo(sim, c, LESTE);
+    TEST_ASSERT_TRUE(robo.calibrar());
+    Labirinto mapa;
+    mapa.iniciar(4, 4, LESTE);
+    mapa.marcarAberta(1, 2, LESTE);
+    mapa.marcarAberta(2, 2, SUL);
+    sim.colocar(1, 2, OESTE);
+    c.reiniciar(sim.ler(), anguloDe(OESTE, LESTE));
+    mapa.reposicionar(1, 2);
+    mapa.girar(OESTE);
+    robo.sentir(mapa); // o beco (1,2), todo conhecido e confirmado
+    sim.colocar(2, 2, LESTE); // saiu do beco: em (2,2), virado para o Leste
+    c.reiniciar(sim.ler(), anguloDe(LESTE, LESTE));
+    mapa.reposicionar(2, 2);
+    mapa.girar(LESTE);
+    robo.marcarDuvida(); // uma recuperação, sem problema de rumo
+    robo.sentir(mapa);
+    TEST_ASSERT_EQUAL(2, mapa.x());
+    TEST_ASSERT_EQUAL(2, mapa.y());
+    TEST_ASSERT_EQUAL(LESTE, robo.direcao());
+    TEST_ASSERT_EQUAL(0, robo.relocalizacoes());
+}
+
+// Corrida das 19:55 (30/11/2026): chegou em (2,1) 73 mm além do centro (a
+// frente via a parede do fim de (2,2)); o sensor da esquerda viu a quina da
+// parede Sul do beco (1,2) e gravou uma parede Oeste em (2,1) que não existe.
+void test_sentir_volta_ao_centro_pela_parede_distante_antes_de_ler_os_lados()
+{
+    Labirinto gab;
+    TEST_ASSERT_TRUE(carregar(BECO_E_SAIDA_FECHADA, gab, LESTE));
+    RoboFisicoSimulado sim(gab);
+    ControleMovimento c(parametrosCalibrados());
+    RoboFisico robo(sim, c, LESTE);
+    TEST_ASSERT_TRUE(robo.calibrar());
+    sim.colocar(2, 1, LESTE, -73, 90); // virado para o Norte, 73 mm além do centro
+    c.reiniciar(sim.ler(), anguloDe(NORTE, LESTE));
+    Labirinto mapa;
+    mapa.iniciar(4, 4, LESTE);
+    mapa.reposicionar(2, 1);
+    mapa.girar(NORTE);
+    robo.sentir(mapa);
+    TEST_ASSERT_FALSE(mapa.temParede(2, 1, OESTE));
+    TEST_ASSERT_FLOAT_WITHIN(12, 0, sim.foraDoCentroY());
+}
+
+// Corrida das 19:55 (30/11/2026): saindo do beco (1,2) pela passagem por onde
+// entrou, a frente pegava a borda da pilastra (64-126 mm) e a reta parava
+// "na parede": 40 s de recuperações. Passagem atravessada: segue.
+void test_passagem_atravessada_ignora_pilastra_na_frente()
+{
+    for (int livre = 0; livre < 2; livre++)
+    {
+        ParametrosMovimento p;
+        p.frontalCentroMm = 55;
+        p.esquerdaCentroMm = 57;
+        p.direitaCentroMm = 72;
+        p.chegadaPelaFrenteFaltaMaxMm = 45;
+        ControleMovimento c(p);
+        EntradaMovimento e = {};
+        e.agora_ms = 1000;
+        for (int i = 0; i < 3; i++)
+            e.distancia_mm[i] = 8190;
+        c.reiniciar(e, 0);
+        c.andar(180, 0, 0, false, true, livre == 1);
+        float andou = 0;
+        for (int i = 0; i < 3000 && !c.terminou(); i++)
+        {
+            e.agora_ms += 10;
+            e.encoderEsquerdo = e.encoderDireito = (int32_t)lroundf(andou * p.pulsosPorMm);
+            const bool pilastra = andou < 70; // a borda some do feixe depois de 70 mm
+            e.distancia_mm[1] = pilastra ? (uint16_t)(118 - andou) : 8190;
+            e.parede[1] = pilastra;
+            c.atualizar(e);
+            andou += 2;
+        }
+        TEST_ASSERT_EQUAL(livre ? MOV_CONCLUIDO : MOV_BLOQUEADO, c.estado());
+    }
+}
+
+// Corrida das 20:15 (30/11/2026), pedido da equipe: depois da meia-volta no
+// beco (1,2) o robô ficou ~60 mm à frente do centro (frente 173 até a parede
+// do fim de (2,2)) e a odometria achava que estava no centro. A reta parou
+// certo pela parede de (2,2) depois de ~120 mm e contou como bloqueio. A
+// parede do fim da célula seguinte é a referência: chega e conta a célula.
+void test_saida_do_beco_usa_a_parede_da_celula_seguinte_de_referencia()
+{
+    Labirinto gab;
+    TEST_ASSERT_TRUE(carregar(DOIS_BECOS, gab, LESTE));
+    RoboFisicoSimulado sim(gab);
+    sim.yawOk = false;
+    ParametrosMovimento p = parametrosCalibrados();
+    p.alinharAntesDoGiro = true;
+    p.chegadaPelaFrenteFaltaMaxMm = 45;
+    ControleMovimento c(p);
+    RoboFisico robo(sim, c, LESTE);
+    TEST_ASSERT_TRUE(robo.calibrar());
+    sim.colocar(1, 2, LESTE); // já virado para a saída...
+    c.reiniciar(sim.ler(), anguloDe(LESTE, LESTE));
+    Labirinto mapa;
+    mapa.iniciar(4, 4, LESTE);
+    mapa.reposicionar(1, 2);
+    mapa.girar(LESTE);
+    robo.sentir(mapa);
+    sim.colocar(1, 2, NORTE, 60, -90); // ...60 mm além do centro, e a odometria não sabe
+    c.reiniciar(sim.ler(), anguloDe(LESTE, LESTE));
+    TEST_ASSERT_TRUE(robo.mover(LESTE));
+    TEST_ASSERT_EQUAL(MOV_CONCLUIDO, robo.ultimoRegistro().resultado);
+    TEST_ASSERT_EQUAL(0, robo.ultimoRegistro().recuperacoes);
+    TEST_ASSERT_EQUAL(2, sim.celulaX());
+    TEST_ASSERT_FLOAT_WITHIN(15, 0, sim.foraDoCentroX());
+}
+
+// Corrida das 20:31 (30/11/2026): em (1,1), 15 mm fora do centro, a reta para
+// o Oeste batia na pilastra; a recuperação voltava para a mesma linha (o
+// centralizar normal só age acima de 25 mm). Na recuperação, limite fino.
+void test_recuperacao_recentraliza_15_mm_fora()
+{
+    Corredor k;
+    RoboFisicoSimulado sim(k.gab);
+    ControleMovimento c(parametrosCalibrados());
+    RoboFisico robo(sim, c, LESTE);
+    TEST_ASSERT_TRUE(robo.calibrar());
+    sim.colocar(1, 0, LESTE, 15); // 15 mm à direita do centro
+    c.reiniciar(sim.ler(), 0);
+    robo.centralizarPelosSensores();
+    TEST_ASSERT_FLOAT_WITHIN(4, 15, fabsf(sim.erroLateralVerdadeiro())); // o normal não mexe
+    robo.centralizarPelosSensores(RoboFisico::CENTRALIZAR_FINO_MM);
+    TEST_ASSERT_FLOAT_WITHIN(RoboFisico::CENTRALIZAR_FINO_MM, 0, sim.erroLateralVerdadeiro());
+    TEST_ASSERT_FALSE(sim.colidiu());
+}
+
+// Análise das corridas de 30/11/2026 (corrida 261 concluída e as outras):
+// dos giros de 90° com parede na frente desde as 18:45, 91% saíram limpos; dos
+// 9 que prenderam, 7 viravam para o lado aberto com o robô 5-20 mm deslocado
+// para ele, como (2,2) para o Oeste. Antes do giro, centraliza de lado.
+class SimuladoQueVeOGiro : public RoboFisicoSimulado
+{
+public:
+    explicit SimuladoQueVeOGiro(const Labirinto &g) : RoboFisicoSimulado(g) {}
+    void observar(const ControleMovimento &c) override
+    {
+        RoboFisicoSimulado::observar(c);
+        // Passou de 45° do rumo de partida: está no meio do giro de 90°.
+        if (!viu && fabsf(normalizarGraus(rumoVerdadeiro() - rumoPartida)) > 45)
+        {
+            viu = true;
+            xNoGiro = foraDoCentroX();
+        }
+    }
+    float rumoPartida = 0, xNoGiro = 0;
+    bool viu = false;
+};
+
+void test_centraliza_de_lado_antes_do_giro_no_canto()
+{
+    Labirinto gab;
+    TEST_ASSERT_TRUE(carregar(BECO_E_SAIDA_FECHADA, gab, LESTE)); // (2,2): Norte e Leste fechados
+    SimuladoQueVeOGiro sim(gab);
+    sim.yawOk = false;
+    ParametrosMovimento p = parametrosCalibrados();
+    p.alinharAntesDoGiro = true;
+    ControleMovimento c(p);
+    RoboFisico robo(sim, c, LESTE);
+    TEST_ASSERT_TRUE(robo.calibrar());
+    Labirinto mapa;
+    mapa.iniciar(4, 4, LESTE);
+    sim.colocar(2, 2, NORTE, -15); // 15 mm para o Oeste, o lado aberto
+    c.reiniciar(sim.ler(), anguloDe(NORTE, LESTE));
+    mapa.reposicionar(2, 2);
+    mapa.girar(NORTE);
+    sim.rumoPartida = sim.rumoVerdadeiro();
+    robo.mover(OESTE);
+    TEST_ASSERT_TRUE(sim.viu);
+    TEST_ASSERT_FLOAT_WITHIN(RoboFisico::CENTRALIZAR_FINO_MM + 2, 0, sim.xNoGiro); // sem a centralização: ~-15
+    TEST_ASSERT_FALSE(sim.colidiu());
+}
+
 int main()
 {
     UNITY_BEGIN();
@@ -1552,7 +2059,24 @@ int main()
     RUN_TEST(test_giro_que_patina_sem_bno_nao_passa_como_virado);
     RUN_TEST(test_nao_girou_nao_vira_laco);
     RUN_TEST(test_giro_no_canto_nao_volta_para_a_parede_da_frente);
-    RUN_TEST(test_giro_a_direita_no_canto_recua_da_parede_da_frente_antes);
+    RUN_TEST(test_giro_no_canto_nao_da_re_antes);
+    RUN_TEST(test_relocalizacao_nunca_troca_de_celula);
+    RUN_TEST(test_duvida_com_a_pose_certa_nao_relocaliza);
+    RUN_TEST(test_beco_novo_nao_vira_o_beco_antigo);
+    RUN_TEST(test_manobra_para_a_frente_freia_antes_da_parede);
+    RUN_TEST(test_esquadro_pela_frente_colado_na_parede_nao_bate);
+    RUN_TEST(test_aproxima_da_parede_antes_do_giro_no_canto);
+    RUN_TEST(test_giro_preso_usa_a_parede_da_frente_de_referencia);
+    RUN_TEST(test_ja_na_seguinte_exige_lado_conhecido_da_seguinte);
+    RUN_TEST(test_ja_na_seguinte_quando_as_paredes_nao_cabem_na_partida);
+    RUN_TEST(test_meia_volta_no_beco_ve_a_saida_com_parede_na_celula_seguinte);
+    RUN_TEST(test_volta_ao_centro_pela_parede_distante_antes_do_giro);
+    RUN_TEST(test_relocalizacao_nao_desfaz_o_passo_sem_duvida_de_rumo);
+    RUN_TEST(test_sentir_volta_ao_centro_pela_parede_distante_antes_de_ler_os_lados);
+    RUN_TEST(test_passagem_atravessada_ignora_pilastra_na_frente);
+    RUN_TEST(test_saida_do_beco_usa_a_parede_da_celula_seguinte_de_referencia);
+    RUN_TEST(test_recuperacao_recentraliza_15_mm_fora);
+    RUN_TEST(test_centraliza_de_lado_antes_do_giro_no_canto);
     RUN_TEST(test_giro_sem_paredes_nao_e_mexido_pela_conferencia);
     RUN_TEST(test_repulsao_lateral_imediata_quando_muito_perto_da_parede);
     RUN_TEST(test_kickstart_no_inicio_do_giro_vence_atrito_sem_esperar_120ms);
@@ -1600,3 +2124,4 @@ int main()
     RUN_TEST(test_giro_de_360_no_proprio_eixo_com_as_rodas_duras);
     return UNITY_END();
 }
+

@@ -20,6 +20,8 @@ public:
     virtual void sentir(Labirinto &mapa) = 0;
     // Vira para d e anda uma célula. false se não conseguiu andar.
     virtual bool mover(Direcao d) = 0;
+    // Relógio em ms: o modo automático só desiste depois de INSISTENCIA_MS sem andar.
+    virtual uint32_t agoraMs() = 0;
 };
 
 // Estados da corrida (RF13-S). Os quatro primeiros nomes são os do campo
@@ -38,8 +40,8 @@ enum MotivoFalha : uint8_t
 {
     SEM_FALHA,
     FALHA_CALIBRACAO,  // sensor ou giroscópio não respondeu na largada
-    FALHA_SEM_CAMINHO, // o mapa não tem caminho até o destino
-    FALHA_MOVIMENTO,   // o robô não conseguiu andar várias vezes seguidas
+    FALHA_SEM_CAMINHO, // o mapa não tem caminho até o destino, mesmo esquecendo as paredes, por INSISTENCIA_MS
+    FALHA_MOVIMENTO,   // o robô não conseguiu andar por INSISTENCIA_MS
     FALHA_LIMITE       // passos demais: proteção contra laço infinito
 };
 
@@ -56,7 +58,9 @@ class ModoAutomatico
 {
 public:
     static const uint8_t MAX_ROTA = 192;           // 12x4 ida e volta, com folga
-    static const uint8_t MAX_TENTATIVAS_MOVER = 10; // falhas seguidas antes de desistir (era 3; pedido da equipe, 24/11/2026)
+    // Sem andar nenhuma célula por isso, desiste (era 10 falhas seguidas, ~30 s
+    // no robô; pedido da equipe, 30/11/2026: insistir pelo menos 10 minutos).
+    static const uint32_t INSISTENCIA_MS = 10UL * 60UL * 1000UL;
 
     ModoAutomatico(InterfaceRobo &robo, Labirinto &mapa, uint16_t limitePassos = 2000)
         : robo_(robo), mapa_(mapa), limitePassos_(limitePassos) {}
@@ -93,7 +97,8 @@ private:
     MotivoFalha motivo_ = SEM_FALHA;
     uint16_t limitePassos_;
     uint16_t passos_ = 0;
-    uint8_t falhasMover_ = 0;
+    uint32_t ultimoAvancoMs_ = 0; // última célula andada (ou a largada)
+    bool insistiuDemais();
     uint8_t objetivoX_ = 0;
     uint8_t objetivoY_ = 0;
     uint8_t viagens_ = 0;

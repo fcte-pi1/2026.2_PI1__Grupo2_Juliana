@@ -24,6 +24,8 @@
 //   A  corrida automática: explora, volta e faz a corrida rápida (RF13-S)
 //      BOOT segurado por 1 s faz o mesmo; durante a corrida, BOOT, p ou a param
 //   M  tamanho do labirinto (células à frente x ao lado na largada)
+//   4 / 8 / 2  labirinto do painel: 4x4 / 8x4 / 12x4 no mapa (o backend manda
+//      antes do A ao iniciar a corrida pelo painel)
 //   B  bordas do canto na largada: atrás e à esquerda / atrás e à direita /
 //      à frente e à direita / à frente e à esquerda (robô virado para a borda)
 //   F  anda 1 célula      3  anda 3 células       (CT-SE05)
@@ -280,6 +282,7 @@ void iniciarCorrida()
     if (!calibrar(false))
     {
         console.println(">>> corrida NAO iniciada: calibracao falhou (comando l mostra o log)");
+        LogErros::registrar(false, "corrida nao iniciada: calibracao falhou");
         return;
     }
     // Contador de corridas do robô, guardado na flash (sobrevive ao reset).
@@ -641,10 +644,10 @@ void mostrarStatus()
                    n.ciclos, n.tempoMedioUs, n.tempoMaxUs, n.corridasOk, n.corridasErradas);
     if (automatico)
         console.printf("         corrida automatica: (%u,%u) %c %s passos=%u viagens=%u rumo=%.1f desvio=(%.0f,%.0f) mm "
-                       "recuperacoes=%u\n",
+                       "recuperacoes=%u relocalizacoes=%u%s\n",
                        mapaCorrida.x(), mapaCorrida.y(), letra(mapaCorrida.orientacao()), nomeEstado(modo.estado()),
                        modo.passos(), modo.viagens(), controle.rumo(), roboFisico.desvioX(), roboFisico.desvioY(),
-                       roboFisico.recuperacoes());
+                       roboFisico.recuperacoes(), roboFisico.relocalizacoes(), roboFisico.emDuvida() ? " DUVIDA" : "");
 }
 
 // ---------- limiares de parede (#279) ----------
@@ -898,6 +901,17 @@ void trocarTamanho()
     i = (i + 1) % n;
     celulasAFrente = tamanhos[i][0];
     celulasAoLado = tamanhos[i][1];
+    preferencias.putUChar("lf", celulasAFrente);
+    preferencias.putUChar("ll", celulasAoLado);
+    mostrarLabirinto();
+}
+
+// '4' / '8' / '2': o labirinto do painel (4x4, 8x4, 12x4 no mapa). O backend
+// manda antes do 'A' ao iniciar a corrida, para o robô usar o mesmo tamanho
+// que o painel mostra; vale para a borda configurada ('B') e fica na flash.
+void definirTamanhoDoPainel(uint8_t largura, uint8_t altura)
+{
+    Labirinto::celulasNaLargada(borda, largura, altura, celulasAFrente, celulasAoLado);
     preferencias.putUChar("lf", celulasAFrente);
     preferencias.putUChar("ll", celulasAoLado);
     mostrarLabirinto();
@@ -1200,18 +1214,25 @@ void referenciasDaLargada()
                    p.direitaCentroMm, preferencias.getUShort("pc1", 0) ? " (calibradas)" : " (da largada, sem L)");
 }
 
+// As recusas também vão para o log de erros ('l'): pelo painel, o 'A' chega
+// numa conexão que o backend fecha na hora e a mensagem do console se perde.
 void iniciarCorridaAutomatica()
 {
     if (emCorrida)
+    {
+        LogErros::registrar(false, "corrida automatica recusada: ja em corrida");
         return;
+    }
     if (!bateria.presente())
     {
         console.println(">>> corrida automatica: sem bateria, motores bloqueados");
+        LogErros::registrar(false, "corrida automatica recusada: sem bateria");
         return;
     }
     if (!mapaCorrida.iniciarNaLargada(borda, celulasAFrente, celulasAoLado))
     {
         console.println(">>> corrida automatica: tamanho do labirinto invalido (comandos M e B)");
+        LogErros::registrar(false, "corrida automatica recusada: tamanho invalido %ux%u", celulasAFrente, celulasAoLado);
         return;
     }
     roboFisico.definirOrientacaoInicial(mapaCorrida.orientacaoInicial());
@@ -2135,6 +2156,9 @@ void tratarComando(char c)
     case 'p': Motores::parar(); console.println(">>> motores parados"); break;
     case 'A': iniciarCorridaAutomatica(); break;
     case 'M': trocarTamanho(); break;
+    case '4': definirTamanhoDoPainel(4, 4); break;
+    case '8': definirTamanhoDoPainel(8, 4); break;
+    case '2': definirTamanhoDoPainel(12, 4); break;
     case 'B': trocarBorda(); break;
     case 'F':
     case '3':

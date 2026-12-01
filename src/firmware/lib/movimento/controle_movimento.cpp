@@ -110,8 +110,9 @@ void ControleMovimento::reiniciar(const EntradaMovimento &e, float rumoGraus)
 }
 
 void ControleMovimento::andar(float mm, float rumoGraus, float lateralInicialMm, bool corrigirPeloFundo,
-                              bool pararPelaFrente)
+                              bool pararPelaFrente, bool passagemLivre)
 {
+    passagemLivre_ = passagemLivre;
     alvoMm_ = mm;
     corrigirPeloFundo_ = corrigirPeloFundo;
     pararPelaFrente_ = pararPelaFrente;
@@ -424,7 +425,12 @@ SaidaMovimento ControleMovimento::andando(const EntradaMovimento &e)
     if (pararPelaFrente_ && sentido > 0 && p_.frontalCentroMm > 0 && leituraValida(e.distancia_mm[FRENTE]))
     {
         float pelaFrente = (float)e.distancia_mm[FRENTE] - p_.frontalCentroMm;
-        if (pelaFrente < restante + JANELA_FRENTE_MM)
+        // Passagem já atravessada: leitura mais perto que o destino além da
+        // janela é pilastra vista de lado. Saindo do beco (1,2) a frente
+        // oscilava 64-126 mm, a reta parava "na parede" e virava 40 s de
+        // recuperações (corrida das 19:55, 30/11/2026).
+        const bool pilastra = passagemLivre_ && pelaFrente < restante - JANELA_FRENTE_MM;
+        if (pelaFrente < restante + JANELA_FRENTE_MM && !pilastra)
         {
             restante = pelaFrente;
             usouFrente_ = true;
@@ -433,7 +439,10 @@ SaidaMovimento ControleMovimento::andando(const EntradaMovimento &e)
 
     // Parede perto demais na frente: para já, calibrado ou não. Conta como
     // célula andada só se já passou da metade.
-    if (sentido > 0 && frenteMuitoPerto(e))
+    const bool alemDoCentro = p_.frontalCentroMm > p_.folgaFrenteAndandoMm && e.parede[FRENTE] &&
+                              leituraValida(e.distancia_mm[FRENTE]) &&
+                              e.distancia_mm[FRENTE] < p_.frontalCentroMm - p_.folgaFrenteAndandoMm;
+    if (sentido > 0 && (frenteMuitoPerto(e) || alemDoCentro))
     {
         usouFrente_ = true;
         restante = 0;

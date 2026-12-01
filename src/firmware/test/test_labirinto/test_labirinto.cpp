@@ -406,9 +406,28 @@ void test_tamanho_fixo_do_labirinto()
     TEST_ASSERT_TRUE(sizeof(Labirinto) <= 1024);
 }
 
+// O tamanho escolhido no painel (largura x altura no mapa) chega ao robô em
+// células à frente e ao lado: de volta pelo iniciarNaLargada, dá o mesmo mapa.
+void test_tamanho_do_painel_vira_celulas_na_largada()
+{
+    const LadoBorda bordas[] = {BORDA_ESQUERDA, BORDA_DIREITA, BORDA_FRENTE_DIREITA, BORDA_FRENTE_ESQUERDA};
+    const uint8_t tamanhos[][2] = {{4, 4}, {8, 4}, {12, 4}};
+    for (LadoBorda b : bordas)
+        for (auto &t : tamanhos)
+        {
+            uint8_t frente = 0, lado = 0;
+            Labirinto::celulasNaLargada(b, t[0], t[1], frente, lado);
+            Labirinto lab;
+            TEST_ASSERT_TRUE(lab.iniciarNaLargada(b, frente, lado));
+            TEST_ASSERT_EQUAL_UINT8(t[0], lab.largura());
+            TEST_ASSERT_EQUAL_UINT8(t[1], lab.altura());
+        }
+}
+
 int main()
 {
     UNITY_BEGIN();
+    RUN_TEST(test_tamanho_do_painel_vira_celulas_na_largada);
     RUN_TEST(test_quatro_giros_a_direita_voltam_ao_inicio);
     RUN_TEST(test_esquerda_desfaz_direita);
     RUN_TEST(test_oposta);

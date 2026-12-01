@@ -42,9 +42,14 @@ public:
     // O mesmo, a partir do que a equipe informa olhando o robô na largada:
     // o lado da borda e quantas células há à frente e ao lado dele.
     bool iniciarNaLargada(LadoBorda borda, uint8_t celulasAFrente, uint8_t celulasAoLado);
+    // O inverso: o labirinto largura x altura no mapa (o do painel), visto da
+    // largada com essa borda, em células à frente e ao lado.
+    static void celulasNaLargada(LadoBorda borda, uint8_t largura, uint8_t altura, uint8_t &celulasAFrente,
+                                 uint8_t &celulasAoLado);
 
     void marcarParede(uint8_t x, uint8_t y, Direcao d); // grava nos dois lados
     void marcarAberta(uint8_t x, uint8_t y, Direcao d); // lado conhecido e sem parede
+    void esquecerParedesInternas(); // tudo desconhecido, menos as bordas; mantém pose e visitadas
     bool temParede(uint8_t x, uint8_t y, Direcao d) const;
     bool conhecida(uint8_t x, uint8_t y, Direcao d) const;
     uint8_t paredesDe(uint8_t x, uint8_t y) const; // máscara 0..15 da telemetria
@@ -58,6 +63,8 @@ public:
     bool podeAvancar() const; // false se houver parede conhecida na frente
     bool avancar();           // registra uma célula andada; false se sairia do labirinto
     void girar(Direcao nova);
+    // Relocalização: o robô descobriu (pelas paredes) que está em (x, y). false se fora.
+    bool reposicionar(uint8_t x, uint8_t y);
     uint8_t x() const { return x_; }
     uint8_t y() const { return y_; }
     Direcao orientacao() const { return orientacao_; }

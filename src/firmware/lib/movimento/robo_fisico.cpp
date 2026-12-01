@@ -47,6 +47,9 @@ bool RoboFisico::calibrar()
     memset(saldoParede_, 0, sizeof(saldoParede_));
     memset(vistaParede_, 0, sizeof(vistaParede_));
     celulaConhecida_ = false;
+    duvida_ = false;
+    duvidasSeguidas_ = 0;
+    relocalizacoes_ = 0;
     return true;
 }
 
@@ -152,12 +155,146 @@ void RoboFisico::definirDesvio(Direcao d, float longitudinal, float lateral)
     desvioY_ = deslocamentoY(d) * longitudinal + deslocamentoY(r) * lateral;
 }
 
+void RoboFisico::lerLados(const EntradaMovimento &e, int8_t lido[3]) const
+{
+    const ParametrosMovimento &p = controle_.parametros();
+    const uint16_t ref[3] = {p.esquerdaCentroMm, p.frontalCentroMm, p.direitaCentroMm};
+    for (uint8_t i = 0; i < 3; i++)
+    {
+        const uint16_t d = e.distancia_mm[i];
+        if (e.parede[i] && ref[i] && d > 0 && d <= ref[i] + PAREDE_AMBIGUA_MM)
+            lido[i] = 1;
+        else if (!e.parede[i] && d >= FRENTE_LIVRE_GIRO_MM)
+            lido[i] = 0;
+        else
+            lido[i] = -1; // pilastra, parede da célula seguinte, leitura falha
+    }
+}
+
+void RoboFisico::avaliarPose(const Labirinto &mapa, uint8_t x, uint8_t y, Direcao frente, const int8_t lido[3],
+                             uint8_t &acertos, uint8_t &erros) const
+{
+    const Direcao lados[3] = {girarEsquerda(frente), frente, girarDireita(frente)};
+    acertos = erros = 0;
+    for (uint8_t i = 0; i < 3; i++)
+    {
+        if (lido[i] < 0 || !mapa.conhecida(x, y, lados[i]))
+            continue;
+        if ((mapa.temParede(x, y, lados[i]) ? 1 : 0) == lido[i])
+            acertos++;
+        else
+            erros++;
+    }
+}
+
+// Depois de um passo com problema o rumo pode estar errado. Esquadreja pela
+// parede da frente, centraliza, lê os 3 lados e compara com o mapa nos 4 rumos
+// da própria célula: troca o rumo só se outro for o único que bate sem erro,
+// com as 3 leituras conhecidas, e o de agora errar ou bater bem menos.
+// Nunca troca de célula: o robô anda de célula em célula, e mudar de célula
+// "no papel" virava pulo na telemetria e mapa errado (corridas das 18:02, 19:44
+// e 20:42, 30/11/2026: beco antigo, volta para o beco e pulo na diagonal de
+// (2,1) para (1,2)). true: decidiu (trocou ou manteve); false: dúvida.
+bool RoboFisico::relocalizar(Labirinto &mapa)
+{
+    esperar(ESPERA_SENSORES_MS);
+    EntradaMovimento e = hw_.ler();
+    if (e.parede[1] && e.distancia_mm[1] > 0 && e.distancia_mm[1] < ALINHAR_FRENTE_MAX_MM && !hw_.abortado())
+        alinharPelaFrente();
+    centralizarPelosSensores();
+    if (hw_.abortado())
+        return false;
+    Direcao frente = direcao();
+    if (fabsf(normalizarGraus(controle_.rumo() - anguloDe(frente, inicial_))) > ALINHADO_GRAUS)
+        return false; // torto: os sensores veem as paredes na diagonal
+    esperar(ESPERA_SENSORES_MS);
+    e = hw_.ler();
+    ultimaEntrada_ = e;
+    int8_t lido[3];
+    lerLados(e, lido);
+    uint8_t acertosMapa, errosMapa;
+    avaliarPose(mapa, mapa.x(), mapa.y(), frente, lido, acertosMapa, errosMapa);
+    static const Direcao RUMOS[4] = {NORTE, LESTE, SUL, OESTE};
+    uint8_t melhor = 0, empates = 0;
+    Direcao md = frente;
+    for (uint8_t r = 0; r < 4; r++)
+    {
+        if (RUMOS[r] == frente)
+            continue;
+        uint8_t a, err;
+        avaliarPose(mapa, mapa.x(), mapa.y(), RUMOS[r], lido, a, err);
+        if (err > 0 || a == 0)
+            continue;
+        if (a > melhor)
+        {
+            melhor = a;
+            empates = 1;
+            md = RUMOS[r];
+        }
+        else if (a == melhor)
+            empates++;
+    }
+    if (melhor >= 3 && empates == 1 && (errosMapa > 0 || melhor >= acertosMapa + 2))
+    {
+        const float delta = normalizarGraus(anguloDe(md, inicial_) - anguloDe(frente, inicial_));
+        controle_.reiniciar(ultimaEntrada_, normalizarGraus(controle_.rumo() + delta));
+        mapa.girar(md);
+        desvioX_ = desvioY_ = 0; // acabou de centralizar
+        relocalizacoes_++;
+        return true;
+    }
+    return errosMapa == 0; // nada contradiz o mapa: segue com ele
+}
+
+// Posição ao longo da direção atual (mm, + = além do centro) pela frente: a
+// parede da própria célula ou, sem ela, a de n células adiante (até
+// ALCANCE_CONFIRMACAO_MM; dentro de janelaFundoMm, sem dúvida de n). Labirinto
+// novo, 24/11/2026: em (1,1) a frente lia 215 em vez de 231, o robô estava 16
+// mm além do centro, e virado para o Norte batia na coluna.
+bool RoboFisico::longitudinalPelaFrente(const EntradaMovimento &e, float &mm) const
+{
+    const ParametrosMovimento &p = controle_.parametros();
+    float medida = 0;
+    if (medirLongitudinal(e, p, medida) && fabsf(medida) <= p.lateralMaximoMm)
+    {
+        mm = medida;
+        return true;
+    }
+    // Não cabe como parede da própria célula: a de n células adiante (mesmo
+    // com o detector dizendo "parede", perto do limiar: 146 mm é a parede
+    // uma célula adiante com o robô 73 mm além do centro).
+    if (!p.frontalCentroMm || e.distancia_mm[1] == 0 || e.distancia_mm[1] > ALCANCE_CONFIRMACAO_MM)
+        return false;
+    const float n = roundf(((float)e.distancia_mm[1] - p.frontalCentroMm) / CELULA_MM);
+    const float alem = p.frontalCentroMm + n * CELULA_MM - e.distancia_mm[1];
+    if (n < 1 || fabsf(alem) > p.janelaFundoMm)
+        return false;
+    mm = alem;
+    return true;
+}
+
 // Marca as paredes da célula vistas pela frente, esquerda e direita do robô e,
 // com ele parado, corrige o desvio do centro pelas distâncias até elas.
 // A frente é a direção física (pelo rumo), não a do mapa: se as duas
 // divergissem, as paredes iriam para o lado errado.
 void RoboFisico::sentir(Labirinto &mapa)
 {
+    // Em dúvida (passo com problema): relocaliza antes; sem decidir, não marca
+    // parede nenhuma (o mapa ficaria com as paredes de outra célula), até
+    // DUVIDAS_MAX vezes seguidas.
+    if (duvida_ && !hw_.abortado())
+    {
+        if (relocalizar(mapa) || ++duvidasSeguidas_ >= DUVIDAS_MAX)
+        {
+            duvida_ = false;
+            duvidasSeguidas_ = 0;
+        }
+        else
+        {
+            leiturasTortas_++;
+            return;
+        }
+    }
     esperar(ESPERA_SENSORES_MS);
     EntradaMovimento e = hw_.ler();
     ultimaEntrada_ = e;
@@ -189,8 +326,11 @@ void RoboFisico::sentir(Labirinto &mapa)
     // o robô 22 mm além, o sensor da esquerda ficou na altura da coluna do
     // canto e marcou uma parede que não existe (labirinto novo, 24/11/2026, (3,1)).
     float medidaFrente = 0;
-    if (medirLongitudinal(e, p, medidaFrente) && fabsf(medidaFrente) > CENTRALIZAR_NO_SENTIR_MM &&
-        fabsf(medidaFrente) <= p.lateralMaximoMm && !hw_.abortado())
+    // Também pela parede n células adiante: chegando em (2,1) 73 mm além do
+    // centro (frente 157, a parede do fim de (2,2)), o sensor da esquerda viu
+    // a pilastra da quina e gravou uma parede Oeste que não existe; a medida
+    // pela parede distante só vinha depois de gravar (corrida das 19:55, 30/11/2026).
+    if (longitudinalPelaFrente(e, medidaFrente) && fabsf(medidaFrente) > CENTRALIZAR_NO_SENTIR_MM && !hw_.abortado())
     {
         andarMm(-medidaFrente, anguloDe(frente, inicial_));
         esperar(ESPERA_SENSORES_MS);
@@ -247,19 +387,8 @@ void RoboFisico::sentir(Labirinto &mapa)
     }
     // Medidas fora do plausível (sensor no canto de uma parede) ficam de fora.
     float longitudinal = desvioAo(frente), lateral = desvioAo(girarDireita(frente)), medida = 0;
-    if (medirLongitudinal(e, p, medida) && fabsf(medida) <= p.lateralMaximoMm)
+    if (longitudinalPelaFrente(e, medida))
         longitudinal = medida;
-    // Sem parede na frente da célula: a da célula seguinte (n células adiante,
-    // até ALCANCE_CONFIRMACAO_MM) também dá a posição ao longo do corredor.
-    // Labirinto novo, 24/11/2026: em (1,1) a frente lia 215 em vez de 231, o
-    // robô estava 16 mm além do centro, e virado para o Norte batia na coluna.
-    else if (!e.parede[1] && p.frontalCentroMm && e.distancia_mm[1] > 0 && e.distancia_mm[1] <= ALCANCE_CONFIRMACAO_MM)
-    {
-        float n = roundf(((float)e.distancia_mm[1] - p.frontalCentroMm) / CELULA_MM);
-        float alem = p.frontalCentroMm + n * CELULA_MM - e.distancia_mm[1];
-        if (n >= 1 && fabsf(alem) <= p.janelaFundoMm)
-            longitudinal = alem;
-    }
     if (medirLateral(e, p, medida) && fabsf(medida) <= p.lateralMaximoMm)
         lateral = medida;
     definirDesvio(frente, longitudinal, lateral);
@@ -351,6 +480,31 @@ bool RoboFisico::meiaVolta(float rumoGraus)
 // 90° ou mais faltando, começa a tentativa seguinte girando para o outro lado
 // (numa meia-volta dá no mesmo). Antes tentava uma vez só e desistia: no
 // labirinto (24/11/2026) o robô ficava fora do lugar e lia parede falsa.
+bool RoboFisico::aproximarDaFrente()
+{
+    const ParametrosMovimento &p = controle_.parametros();
+    if (!p.frontalCentroMm || !p.aproximarAntesDoGiroMm || hw_.abortado())
+        return false;
+    esperar(ESPERA_SENSORES_MS);
+    const EntradaMovimento e = hw_.ler();
+    ultimaEntrada_ = e;
+    const uint16_t f = e.distancia_mm[1];
+    // Só reto diante da parede (frente perto da referência do centro): torto,
+    // "para a frente" leva o robô na diagonal para o canto.
+    if (!e.parede[1] || f == 0 || abs((int)f - (int)p.frontalCentroMm) > FRENTE_RETA_TOLERANCIA_MM)
+        return false;
+    const float mm = (float)f - (p.frontalCentroMm - p.aproximarAntesDoGiroMm);
+    if (mm > 2)
+    {
+        // Manobra (não para pela frente no centro); o freio da frente protege.
+        // Passo curto: soma a tolerância de parada, senão ela come quase tudo.
+        controle_.andar(mm + p.toleranciaDistanciaMm, controle_.rumo(), 0, false, false);
+        executar();
+        somarDesvioPeloRumo(controle_.percorridoMm());
+    }
+    return true;
+}
+
 bool RoboFisico::girarPara(float rumoGraus)
 {
     if (fabsf(normalizarGraus(rumoGraus - controle_.rumo())) > 150)
@@ -368,28 +522,12 @@ bool RoboFisico::girarPara(float rumoGraus)
     // afastarNaVarreduraMm mais longe da parede, no mesmo lugar ao longo do
     // corredor: recua, gira ANGULO_DESVIO_GRAUS, avança na diagonal, gira o resto.
     float falta = normalizarGraus(rumoGraus - controle_.rumo());
-    // Giro de 90° no lugar (sem a manobra de afastar): afasta da parede da
-    // frente antes, num recuo reto só, até sobrar FOLGA_FRENTE_GIRO_MM além do
-    // centro (no máximo RECUO_MAXIMO_GIRO_MM). Desligar a manobra tinha levado
-    // junto esse recuo, e o canto da frente pegava a pilastra no giro em
-    // (3,0) para o Oeste (30/11/2026, corridas 174 e 176).
-    // Só girando à direita: à esquerda o giro em (3,0) para o Norte saía limpo
-    // em ~3 s sem recuo e, com ele, levava 6 s e saía torto (robô assimétrico:
-    // fios de um lado, eixo calibrado 105,8 contra 92,8 mm; 30/11/2026).
-    if (controle_.parametros().alinharAntesDoGiro && controle_.parametros().afastarNaVarreduraMm <= 0 &&
-        falta < -60 && falta > -120)
-    {
-        const uint16_t refFrente = controle_.parametros().frontalCentroMm;
-        esperar(ESPERA_SENSORES_MS);
-        const uint16_t frente = hw_.ler().distancia_mm[1];
-        if (refFrente && frente > 0 && frente < refFrente + FOLGA_FRENTE_GIRO_MM && !hw_.abortado())
-        {
-            const float rumo0 = controle_.rumo();
-            controle_.andar(-fminf((float)(refFrente + FOLGA_FRENTE_GIRO_MM - frente), RECUO_MAXIMO_GIRO_MM), rumo0);
-            executar();
-            somarDesvioPeloRumo(controle_.percorridoMm());
-        }
-    }
+    // Giro de 90° no lugar (afastarNaVarreduraMm = 0) gira sem ré antes. O
+    // recuo reto da parede da frente (corridas 174 e 176) disparava com o robô
+    // já centrado (F~50 na volta do beco, em (3,0) do Sul para o Oeste): ele
+    // recuava ~17 mm para a passagem de trás, o giro saía limpo, e a reta
+    // seguinte, compensando o desvio, enganchava na pilastra e travava
+    // (corridas 198 e 200, 30/11/2026).
     if (controle_.parametros().afastarNaVarreduraMm > 0 && fabsf(falta) > 60 && fabsf(falta) < 120)
     {
         EntradaMovimento e = hw_.ler();
@@ -440,6 +578,13 @@ bool RoboFisico::girarPara(float rumoGraus)
             somarDesvioPeloRumo(controle_.percorridoMm());
         }
     }
+    // Parede na frente no começo do giro de 90°: referência para recomeçar
+    // quando ele prender (pedido da equipe, 30/11/2026).
+    const float rumoPartida = controle_.rumo();
+    const EntradaMovimento ePartida = hw_.ler();
+    const bool paredeDeReferencia = controle_.parametros().alinharAntesDoGiro && fabsf(falta) > 60 &&
+                                    fabsf(falta) < 120 && ePartida.parede[1] && ePartida.distancia_mm[1] > 0 &&
+                                    ePartida.distancia_mm[1] < ALINHAR_FRENTE_MAX_MM;
     controle_.girar(rumoGraus);
     if (executar() || quaseNoRumo(rumoGraus))
         return true;
@@ -455,6 +600,23 @@ bool RoboFisico::girarPara(float rumoGraus)
         if ((ultimo_ != MOV_BLOQUEADO && ultimo_ != MOV_TEMPO_ESGOTADO) || hw_.abortado())
             return false;
         recuperacoes_++;
+        // Preso: volta a encarar a parede de antes do giro, esquadreja por ela
+        // (centro, perpendicular, rumo zerado), reaproxima e gira de novo. Nas
+        // tentativas ímpares; nas pares, a manobra de baixo (variar evita
+        // repetir o mesmo erro até a insistência acabar).
+        if (paredeDeReferencia && tentativa % 2 == 1)
+        {
+            controle_.girar(rumoPartida);
+            executar();
+            if (hw_.abortado())
+                return false;
+            alinharPelaFrente();
+            aproximarDaFrente();
+            controle_.girar(rumoGraus);
+            if (executar() || quaseNoRumo(rumoGraus))
+                return true;
+            continue;
+        }
         EntradaMovimento e = hw_.ler();
         // Os sensores dizem qual canto está perto: frente ou um lado (cantos da
         // frente) perto, ré; nada perto, foi a traseira (sem sensor), frente.
@@ -510,9 +672,9 @@ bool RoboFisico::quaseNoRumo(float rumoGraus)
 // tinha), volta de ré o que andou: o robô fica no centro da célula de onde
 // saiu, que é onde o mapa o registra (RF16-S).
 bool RoboFisico::andarMm(float mm, float rumoGraus, float lateralInicialMm, bool corrigirPeloFundo,
-                         bool voltarSeFalhar)
+                         bool voltarSeFalhar, bool passagemLivre)
 {
-    controle_.andar(mm, rumoGraus, lateralInicialMm, corrigirPeloFundo);
+    controle_.andar(mm, rumoGraus, lateralInicialMm, corrigirPeloFundo, true, passagemLivre);
     bool ok = executar();
     percorridoTotal_ = controle_.percorridoMm();
     if (ok)
@@ -596,6 +758,10 @@ bool RoboFisico::deslocarDeLado(float mm, float eixo)
 // calibração Z (perpendicularNaParede no main).
 bool RoboFisico::alinharPelaFrente()
 {
+    // Colado na parede a varredura raspa o nariz nela e acha um mínimo falso
+    // (30/11/2026, 18:15, (2,2): frente a 27 mm, varreu e zerou o rumo 35°
+    // torto). Volta para o centro pela frente antes.
+    centrarPelaFrente();
     const float base = controle_.rumo();
     float f[ALINHAR_PASSOS];
     for (uint8_t k = 0; k < ALINHAR_PASSOS; k++)
@@ -611,8 +777,13 @@ bool RoboFisico::alinharPelaFrente()
     for (uint8_t k = 1; k < ALINHAR_PASSOS; k++)
         if (f[k] < f[m])
             m = k;
-    if (f[m] > ALINHAR_FRENTE_MAX_MM)
+    // Mínimo na borda da varredura: a perpendicular não está dentro dela (ou a
+    // leitura enganou). Volta para onde estava sem mexer no rumo.
+    if (f[m] > ALINHAR_FRENTE_MAX_MM || m == 0 || m == ALINHAR_PASSOS - 1)
+    {
+        girarPara(base);
         return false;
+    }
     float desvio = ((int)m - ALINHAR_PASSOS / 2) * ALINHAR_PASSO_GRAUS;
     if (m > 0 && m < ALINHAR_PASSOS - 1)
     {
@@ -634,7 +805,7 @@ bool RoboFisico::alinharPelaFrente()
 // equipe, 25/11/2026: preso ou torto, ele tem que sair com os sensores, não
 // com uma manobra para cada caso): paredes dos lados dão o desvio lateral,
 // a da frente o longitudinal. Sem parede para medir, não mexe.
-void RoboFisico::centralizarPelosSensores()
+void RoboFisico::centralizarPelosSensores(float limiteLateral)
 {
     Direcao atual = direcao();
     const float eixo = anguloDe(atual, inicial_);
@@ -658,7 +829,7 @@ void RoboFisico::centralizarPelosSensores()
                     fabsf(longitudinal2 - longitudinal) <= LEITURAS_CONCORDAM_MM;
         lateral = (lateral + lateral2) / 2;
         longitudinal = (longitudinal + longitudinal2) / 2;
-        if (temLateral && fabsf(lateral) > CENTRALIZAR_LATERAL_MM)
+        if (temLateral && fabsf(lateral) > limiteLateral)
         {
             // lateral + = robô à direita do centro: vai para a esquerda.
             definirDesvio(atual, desvioAo(atual), lateral);
@@ -837,6 +1008,12 @@ void RoboFisico::centrarPelaFrente()
 // false (quem chama vai de ré).
 bool RoboFisico::meiaVoltaNoBeco()
 {
+    // O fundo do beco é a melhor referência do labirinto: esquadreja por ele e
+    // zera o rumo dos encoders antes da meia-volta (MicromouseOnline).
+    esperar(ESPERA_SENSORES_MS);
+    const EntradaMovimento e0 = hw_.ler();
+    if (e0.parede[1] && e0.distancia_mm[1] > 0 && e0.distancia_mm[1] < ALINHAR_FRENTE_MAX_MM && !hw_.abortado())
+        alinharPelaFrente();
     const float eixo0 = anguloDe(direcao(), inicial_);
     for (uint8_t metade = 1; metade <= 2; metade++)
     {
@@ -963,6 +1140,28 @@ bool RoboFisico::alinharPelaSaida(float deGraus, float ateGraus, uint16_t limiar
 // na distância do centro numa direção que o mapa diz livre ali. Na célula de
 // partida não pode haver essa parede: ele já está no centro da seguinte (e os
 // lados, onde o mapa sabe, batem com ela).
+// As leituras de agora não batem com a célula de partida (celulaX_/Y_) em
+// nenhum dos 4 rumos: o robô não está mais nela.
+bool RoboFisico::foraDaPartida(const EntradaMovimento &e) const
+{
+    int8_t lido[3];
+    lerLados(e, lido);
+    static const Direcao RUMOS[4] = {NORTE, LESTE, SUL, OESTE};
+    for (uint8_t r = 0; r < 4; r++)
+    {
+        const Direcao lados[3] = {girarEsquerda(RUMOS[r]), RUMOS[r], girarDireita(RUMOS[r])};
+        bool erro = false;
+        for (uint8_t i = 0; i < 3 && !erro; i++)
+        {
+            const int8_t k = paredeConhecida(celulaX_, celulaY_, lados[i]);
+            erro = lido[i] >= 0 && k >= 0 && k != lido[i];
+        }
+        if (!erro)
+            return false; // cabe na partida virado para RUMOS[r]
+    }
+    return true;
+}
+
 bool RoboFisico::jaNaSeguinte(Direcao d)
 {
     if (!celulaConhecida_ || paredeConhecida(celulaX_, celulaY_, d) != 0)
@@ -973,6 +1172,17 @@ bool RoboFisico::jaNaSeguinte(Direcao d)
     const uint16_t ref = controle_.parametros().frontalCentroMm;
     const uint16_t f = e.distancia_mm[1];
     if (!ref || !e.parede[1] || f == 0 || abs((int)f - (int)ref) > JA_NA_SEGUINTE_TOLERANCIA_MM)
+        return false;
+    // Precisa de prova: um lado da seguinte que o mapa já sabe, ou as leituras
+    // não caberem na célula de partida em nenhum dos 4 rumos. Só "nada
+    // contradiz a seguinte" não basta: preso torto na de partida, olhando para
+    // uma parede dela, também daria isso. Mas exigir só o lado conhecido
+    // deixou o robô no beco (1,2) com o mapa em (2,2), batendo na parede por
+    // minutos (corrida das 19:04, 30/11/2026): (1,2) era desconhecida, e as 3
+    // paredes que ele via não cabiam em (2,2), que só tinha 2.
+    const int16_t x = (int16_t)celulaX_ + deslocamentoX(d), y = (int16_t)celulaY_ + deslocamentoY(d);
+    const bool provaNaSeguinte = paredeConhecida(x, y, girarEsquerda(d)) >= 0 || paredeConhecida(x, y, girarDireita(d)) >= 0;
+    if (!provaNaSeguinte && !foraDaPartida(e))
         return false;
     return ladosBatemComOMapa(d, d);
 }
@@ -1041,6 +1251,10 @@ bool RoboFisico::mover(Direcao d)
     }
     if (ok)
         celulaConhecida_ = false; // outra célula: o próximo sentir() diz qual
+    // Passo com problema: o próximo sentir() confere a pose pelas paredes.
+    if (recuperacoes_ != recuperacoes0 || registro_.conferencia == 'n' || registro_.conferencia == 'd' ||
+        (!ok && (ultimo_ == MOV_BLOQUEADO || ultimo_ == MOV_TEMPO_ESGOTADO)))
+        duvida_ = true;
     registro_.ok = ok;
     const EntradaMovimento e1 = ultimaEntrada_;
     registro_.resultado = ultimo_;
@@ -1064,6 +1278,7 @@ bool RoboFisico::executarPasso(Direcao d)
     // Volta de ré pelo caminho que acabou de fazer até uma célula com abertura
     // do lado, onde o giro de 90° cabe. Não depende dos sensores dos lados: uma
     // leitura falha (353 mm num corredor, em (3,1)) fazia o robô tentar girar.
+    bool meiaVoltaFeita = false;
     if (d == oposta(direcao()))
     {
         // Com meiaVoltaGirando (robô de verdade, depois da calibração no chão do
@@ -1075,6 +1290,7 @@ bool RoboFisico::executarPasso(Direcao d)
             return recuarCelula(direcao());
         }
         registro_.tipo = MOVIMENTO_GIRO_E_RETA;
+        meiaVoltaFeita = true;
     }
     float rumo = anguloDe(d, inicial_);
     // Gira sempre que o erro passar da tolerância: o alvo é absoluto, então
@@ -1139,7 +1355,10 @@ bool RoboFisico::executarPasso(Direcao d)
             EntradaMovimento e = hw_.ler();
             ultimaEntrada_ = e;
             float medida = 0;
-            if (!medirLongitudinal(e, controle_.parametros(), medida) || fabsf(medida) > controle_.parametros().lateralMaximoMm)
+            // Também pela parede n células adiante: passou 43 mm do centro de
+            // (2,0) sem parede na célula, a odometria grande não valia e o giro
+            // pegou a pilastra (corrida das 19:24, 30/11/2026).
+            if (!longitudinalPelaFrente(e, medida))
                 break;
             definirDesvio(atual, medida, desvioAo(girarDireita(atual)));
             if (fabsf(medida) <= CENTRALIZAR_ANTES_DO_GIRO_MM)
@@ -1147,6 +1366,30 @@ bool RoboFisico::executarPasso(Direcao d)
             andarMm(-medida, anguloDe(atual, inicial_));
             somarDesvio(atual, percorridoTotal_);
         }
+        EntradaMovimento e = hw_.ler();
+        ultimaEntrada_ = e;
+        for (uint8_t i = 0; i < 3; i++)
+            antes[i] = e.distancia_mm[i];
+    }
+    // Bifurcação ou canto com parede na frente, antes do giro de 90°: centraliza
+    // de lado pela parede que houver (limite fino). Nos giros que ainda
+    // prendiam (9 de 101 desde as 18:45, 30/11/2026; 7 deles virando para o lado
+    // aberto, como (2,2) para o Oeste), o robô chegava 5-20 mm deslocado para
+    // a abertura, perto das pilastras dela; os limpos chegavam centrados.
+    if (gira && trocaFrente && erroRumo < 150 && controle_.parametros().alinharAntesDoGiro && !hw_.abortado())
+    {
+        // Só com a frente na distância do centro (robô reto diante dela): torto,
+        // a parede aparece mais longe e o desvio de lado lido engana.
+        const EntradaMovimento &ec = ultimaEntrada_; // sem ciclo a mais
+        const uint16_t refF = controle_.parametros().frontalCentroMm;
+        if (refF && ec.parede[1] && ec.distancia_mm[1] > 0 &&
+            abs((int)ec.distancia_mm[1] - (int)refF) <= FRENTE_RETA_TOLERANCIA_MM)
+            centralizarPelosSensores(CENTRALIZAR_FINO_MM);
+    }
+    // Depois chega um pouco mais perto da parede da frente (a traseira sai de
+    // perto das pilastras de trás).
+    if (gira && trocaFrente && erroRumo < 150 && controle_.parametros().alinharAntesDoGiro && aproximarDaFrente())
+    {
         EntradaMovimento e = hw_.ler();
         ultimaEntrada_ = e;
         for (uint8_t i = 0; i < 3; i++)
@@ -1197,12 +1440,33 @@ bool RoboFisico::executarPasso(Direcao d)
     }
     if (trocaFrente && fabsf(desvioAo(girarDireita(d))) > SUSPEITA_LATERAL_MM)
         centralizarPelosSensores();
+    // A parede da frente (a do fim da célula seguinte, ou mais adiante) dá a
+    // posição de partida: a reta pede só o que falta e a chegada por ela é
+    // célula andada. Pedido da equipe (corrida das 20:15, 30/11/2026): depois
+    // da meia-volta no beco (1,2) o robô estava ~60 mm à frente do centro sem a
+    // odometria saber; parou certo pela parede de (2,2) com ~120 mm andados e
+    // isso contou como bloqueio. Só sem giro de 90° neste passo (logo depois
+    // de um, o robô pode estar torto e a leitura engana); depois da meia-volta
+    // no beco, espera a leitura assentar.
+    if (controle_.parametros().alinharAntesDoGiro && !trocaFrente && !hw_.abortado())
+    {
+        if (meiaVoltaFeita)
+            esperar(ESPERA_SENSORES_MS);
+        EntradaMovimento ef = hw_.ler();
+        ultimaEntrada_ = ef;
+        float pelaParede = 0;
+        if (longitudinalPelaFrente(ef, pelaParede))
+            definirDesvio(d, pelaParede, desvioAo(girarDireita(d)));
+    }
     float longitudinal = desvioAo(d);
     // Sem trocar de direção, o robô está parado desde o sentir(): a parede do
     // fundo pode corrigir a distância. Depois de um giro de verdade a mediana
     // do VL53L0X ainda mostra a direção antiga. (Labirinto, 24/11/2026: um
     // ajuste de 2,5° em (3,1) desligava a correção e o robô passava do ponto.)
-    bool ok = andarMm(CELULA_MM - longitudinal, rumo, desvioAo(girarDireita(d)), !trocaFrente);
+    // Passagem que o robô já atravessou (entrou por ela): não tem parede.
+    int16_t kPassagem = celulaConhecida_ ? indiceParede(celulaX_, celulaY_, d) : -1;
+    const bool passagemLivre = kPassagem >= 0 && vistaParede_[kPassagem] == ATRAVESSADA;
+    bool ok = andarMm(CELULA_MM - longitudinal, rumo, desvioAo(girarDireita(d)), !trocaFrente, true, passagemLivre);
     // Não saiu do lugar: recupera e tenta de novo.
     bool jaChegou = false;
     if (!ok && !hw_.abortado() && (ultimo_ == MOV_BLOQUEADO || ultimo_ == MOV_TEMPO_ESGOTADO))
@@ -1225,9 +1489,28 @@ bool RoboFisico::executarPasso(Direcao d)
                     break;
                 }
                 endireitar();
+                // Bateu: realinha na célula de partida pelas paredes (lado e
+                // fundo, com limite fino) antes de tentar de novo. Sem isso
+                // voltava sempre para a mesma linha torta e batia na mesma
+                // pilastra: em (1,1) para o Oeste, 15 mm para o Norte, 9
+                // recuperações em 32 s (corrida das 20:31, 30/11/2026).
+                centralizarPelosSensores(CENTRALIZAR_FINO_MM);
                 procurarPassagem(d);
+                // A parede da frente dá a posição de partida também aqui (parado,
+                // reto e centralizado). Sem isso, em (1,0) para o Norte, o robô
+                // chegava ao centro de (1,1) pela parede com ~120 de 180 mm
+                // "andados", contava bloqueio e voltava, 7 vezes (corrida das
+                // 21:46, 30/11/2026).
+                esperar(ESPERA_SENSORES_MS);
+                {
+                    const EntradaMovimento ef = hw_.ler();
+                    ultimaEntrada_ = ef;
+                    float pelaParede = 0;
+                    if (longitudinalPelaFrente(ef, pelaParede))
+                        definirDesvio(d, pelaParede, desvioAo(girarDireita(d)));
+                }
                 longitudinal = desvioAo(d);
-                ok = andarMm(CELULA_MM - longitudinal, rumo, desvioAo(girarDireita(d)), false);
+                ok = andarMm(CELULA_MM - longitudinal, rumo, desvioAo(girarDireita(d)), false, true, passagemLivre);
                 if (!ok && ultimo_ != MOV_BLOQUEADO && ultimo_ != MOV_TEMPO_ESGOTADO)
                     break;
             }
@@ -1323,7 +1606,11 @@ bool RoboFisico::confirmarGiro(const uint16_t antes[3], Direcao frenteAntes, Dir
                 esperado[j] = (int32_t)antes[i] - ref[i] + ref[j];
                 n++;
             }
-        if (antes[j] > 0 && antes[j] <= ALCANCE_CONFIRMACAO_MM)
+        // "Não girou" desfaz o giro: só paredes perto contam. Corredor aberto
+        // lê parecido para qualquer lado (corrida 216, 30/11/2026, em (2,0): o
+        // Oeste 374 e o Norte 364 "bateram", o giro de verdade foi desfeito e o
+        // próximo virou mais 90°, para o Leste, e o robô voltou para (3,0)).
+        if (antes[j] > 0 && antes[j] <= ALCANCE_NAO_GIROU_MM)
         {
             parado[j] = antes[j];
             nParado++;
@@ -1353,8 +1640,18 @@ bool RoboFisico::confirmarGiro(const uint16_t antes[3], Direcao frenteAntes, Dir
     // calibrados (~1°) e o robô fora do centro vendo pilastras, a busca do
     // melhor ângulo achava um falso, girava até ele e o tomava como o rumo
     // pedido (corrida 822, (3,0): 10° torto depois da ré, e se perdeu).
-    const EntradaMovimento e = ler();
-    const float girou = erroDe(e, esperado, n), naoGirou = erroDe(e, parado, nParado);
+    EntradaMovimento e = ler();
+    float girou = erroDe(e, esperado, n), naoGirou = erroDe(e, parado, nParado);
+    // Sem "girou" claro, uma segunda leitura decide: logo depois de um giro que
+    // se arrastou, a primeira ainda pega o robô acomodando (corrida das 22:00,
+    // 30/11/2026, em (1,1): girou para o Oeste, a leitura F=78/D=55 "bateu" com
+    // o Norte de antes, o giro foi desfeito; 0,2 s depois a frente lia 235).
+    if (!(girou <= TOLERANCIA_CONFIRMACAO_MM * 1.5f && girou < naoGirou) && !hw_.abortado())
+    {
+        e = ler();
+        girou = erroDe(e, esperado, n);
+        naoGirou = erroDe(e, parado, nParado);
+    }
     if (hw_.abortado())
         return false;
     // Num canto as duas podem bater (em (3,0) a parede Sul à direita antes e a
@@ -1371,7 +1668,10 @@ bool RoboFisico::confirmarGiro(const uint16_t antes[3], Direcao frenteAntes, Dir
     // seguidas é a referência de antes que estava errada (robô já torto, fio
     // arrastando na parede): vale o encoder (corrida 842: 8 "não girou"
     // seguidos, girando e desfazendo sem sair do lugar).
-    if (naoGirou <= limite && naoGirouSeguidos_ < NAO_GIROU_MAX)
+    // Pelo menos 2 paredes perto batendo: com uma só, uma leitura ruim do
+    // outro lado bastava (corrida das 19:34, 30/11/2026, em (2,0): a Sul a 59
+    // e depois 76 "bateu", o giro real foi desfeito e o robô foi para (3,0)).
+    if (naoGirou <= limite && nParado >= 2 && naoGirouSeguidos_ < NAO_GIROU_MAX)
     {
         registro_.conferencia = 'n';
         naoGirouSeguidos_++;

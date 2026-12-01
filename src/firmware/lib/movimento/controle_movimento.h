@@ -123,6 +123,22 @@ struct ParametrosMovimento
     // Parede da frente mais perto que isso, girando ou andando: para na hora,
     // calibrado ou não (no centro da célula a parede fica a ~4-6 cm).
     uint16_t distanciaMinimaFrenteMm = 25;
+    // Andando para a frente com a frente calibrada: para também quando ela lê
+    // menos que frontalCentroMm - isso (calibração no robô), em qualquer avanço (reta, recuperação,
+    // manobra). Com 25 o robô só freava encostado e ficava empurrando a parede
+    // (30/11/2026, 18:15, (2,2): frente a 24-37 mm por segundos).
+    // Era 10: com a aproximação de 15 mm antes do giro (abaixo), o freio tem de
+    // ficar além dela. Freia a ~35 mm (referência ~55); o mínimo absoluto (25) continua.
+    uint16_t folgaFrenteAndandoMm = 20;
+    // Giro de 90° com parede na frente (bifurcação, canto; com alinharAntesDoGiro):
+    // antes de girar, chega isso além do centro, mais perto dela. A traseira se
+    // afasta das pilastras da passagem de trás (pedido da equipe, 30/11/2026:
+    // em (3,0), do Sul para o Oeste, centrado, o giro saía limpo 4 vezes em 14).
+    // Menor que folgaFrenteAndandoMm, senão o freio da frente corta a aproximação.
+    // Era 8 (giros limpos 70% -> 91%). Pedido da equipe (30/11/2026, 21:19 e
+    // 21:25): saindo do beco, em (2,2) do Leste para o Sul, chegava só ~10 mm
+    // além do centro (frente 45) e pegava a pilastra; agora 15.
+    uint16_t aproximarAntesDoGiroMm = 15;
     // Girando: o sensor da frente fica a ~53 mm do eixo das rodas e passa a
     // ~21-23 mm da parede do lado com o robô 1 cm fora do centro, sem encostar
     // (beco, 24/11/2026): 25 bloqueava o giro ali. Abaixo de 25 só bloqueia se
@@ -230,8 +246,11 @@ public:
     // parede da frente células adiante corrige a distância (ver comecar()).
     // pararPelaFrente = false: passo de manobra, anda os mm pedidos mesmo com
     // parede à frente (só a parada de segurança vale).
+    // passagemLivre: o robô já atravessou essa passagem, não há parede antes do
+    // destino; leitura da frente bem mais perto que ele é pilastra vista de
+    // lado, não parada (a parada de segurança continua valendo).
     void andar(float mm, float rumoGraus, float lateralInicialMm = 0, bool corrigirPeloFundo = false,
-               bool pararPelaFrente = true);
+               bool pararPelaFrente = true, bool passagemLivre = false);
     // Gira no lugar até o rumo.
     void girar(float rumoGraus);
     void parar() { estado_ = MOV_OCIOSO; }
@@ -307,5 +326,6 @@ private:
     bool usouFundo_ = false; // distância corrigida por uma parede mais adiante
     bool corrigirPeloFundo_ = false;
     bool pararPelaFrente_ = true;
+    bool passagemLivre_ = false;
     uint16_t distanciaInicio_[3] = {0, 0, 0}; // leituras no começo do movimento (vigia lateral)
 };

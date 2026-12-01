@@ -42,7 +42,10 @@ public:
         return true;
     }
 
+    uint32_t agoraMs() override { return relogio += 1000; } // 1 s por consulta
+
     uint8_t x = 0, y = 0;
+    uint32_t relogio = 0;
     bool calibraOk = true;
     bool travado = false; // motor que não anda
     int calibracoes = 0;
@@ -194,7 +197,8 @@ void test_falha_na_calibracao_nao_sai_do_lugar()
     TEST_ASSERT_EQUAL(1, robo.calibracoes);
 }
 
-void test_motor_que_nao_anda_vira_falha_depois_das_tentativas()
+// Pedido da equipe (30/11/2026): não desistir fácil, insistir pelo menos 10 min.
+void test_motor_que_nao_anda_so_vira_falha_depois_de_10_minutos()
 {
     Labirinto gabarito, mapa;
     carregarFixture(LABIRINTOS_TESTE[0], gabarito, NORTE);
@@ -206,6 +210,7 @@ void test_motor_que_nao_anda_vira_falha_depois_das_tentativas()
     TEST_ASSERT_EQUAL(ESTADO_FALHA, modo.executar());
     TEST_ASSERT_EQUAL(FALHA_MOVIMENTO, modo.motivo());
     TEST_ASSERT_EQUAL_UINT16(0, modo.passos());
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT32(ModoAutomatico::INSISTENCIA_MS, robo.relogio);
 }
 
 void test_limite_de_passos_impede_laco_infinito()
@@ -232,7 +237,8 @@ static const char OBJETIVO_FECHADO[] = "+---+---+---+---+\n"
                                        "|               |\n"
                                        "+---+---+---+---+\n";
 
-void test_objetivo_sem_caminho_vira_falha()
+// Sem caminho, esquece as paredes e explora de novo: só para no limite de passos.
+void test_objetivo_fechado_insiste_ate_o_limite_de_passos()
 {
     Labirinto gabarito, mapa;
     TEST_ASSERT_TRUE(carregar(OBJETIVO_FECHADO, gabarito, NORTE));
@@ -241,7 +247,23 @@ void test_objetivo_sem_caminho_vira_falha()
     ModoAutomatico modo(robo, mapa);
     modo.iniciar();
     TEST_ASSERT_EQUAL(ESTADO_FALHA, modo.executar());
-    TEST_ASSERT_EQUAL(FALHA_SEM_CAMINHO, modo.motivo());
+    TEST_ASSERT_EQUAL(FALHA_LIMITE, modo.motivo());
+}
+
+// Corrida 212 (30/11/2026): paredes falsas, lidas depois de bater, fecharam o
+// mapa e a corrida acabou em "mapa sem caminho". Agora esquece e segue.
+void test_paredes_falsas_que_fecham_o_mapa_sao_esquecidas()
+{
+    Labirinto gabarito, mapa;
+    carregarFixture(LABIRINTOS_TESTE[0], gabarito, NORTE);
+    prepararMapa(gabarito, mapa);
+    mapa.marcarParede(0, 0, NORTE);
+    mapa.marcarParede(0, 0, LESTE);
+    RoboTeste robo(gabarito);
+    ModoAutomatico modo(robo, mapa);
+    modo.iniciar();
+    TEST_ASSERT_EQUAL(ESTADO_PARADO, modo.executar());
+    TEST_ASSERT_EQUAL(SEM_FALHA, modo.motivo());
 }
 
 void test_nomes_dos_estados_seguem_o_contrato()
@@ -287,9 +309,10 @@ int main()
     RUN_TEST(test_parar_no_objetivo_termina_na_chegada);
     RUN_TEST(test_corrida_rapida_comeca_na_largada);
     RUN_TEST(test_falha_na_calibracao_nao_sai_do_lugar);
-    RUN_TEST(test_motor_que_nao_anda_vira_falha_depois_das_tentativas);
+    RUN_TEST(test_motor_que_nao_anda_so_vira_falha_depois_de_10_minutos);
     RUN_TEST(test_limite_de_passos_impede_laco_infinito);
-    RUN_TEST(test_objetivo_sem_caminho_vira_falha);
+    RUN_TEST(test_objetivo_fechado_insiste_ate_o_limite_de_passos);
+    RUN_TEST(test_paredes_falsas_que_fecham_o_mapa_sao_esquecidas);
     RUN_TEST(test_nomes_dos_estados_seguem_o_contrato);
     RUN_TEST(test_estado_da_telemetria_so_usa_os_nomes_do_contrato);
     RUN_TEST(test_parado_e_falha_nao_mudam_mais);
