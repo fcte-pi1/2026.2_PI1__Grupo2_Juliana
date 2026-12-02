@@ -45,3 +45,9 @@ npm run lint
 ```
 
 O Vitest executa os arquivos `*.test.tsx` e `*.test.jsx` ao lado dos componentes, com Testing Library e jsdom. O comando de cobertura usa o provedor V8, e o lint usa oxlint.
+
+## Documentação Relacionada
+- [Arquitetura Sistêmica Integrada](../../docs/arquitetura-sistema.md)
+- [Protótipos de Interface (4.4.2)](../../docs/4.4.2%20-%20Prototipos%20de%20Interface.md)
+- [Testes E2E (CT-S)](../e2e/README.md)
+- [Checklist de Apresentação no Laboratório](../../docs/gestao/CHECKLIST_APRESENTACAO.md)

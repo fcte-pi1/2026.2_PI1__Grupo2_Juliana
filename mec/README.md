@@ -2,6 +2,8 @@
 
 Esta pasta reúne os artefatos do projeto mecânico e estrutural do Micromouse, incluindo desenhos técnicos, imagens do modelo CAD, registros dos componentes e evidências dos testes de fabricação e montagem.
 
+**Especificações principais:** envelope máximo de **16,5 × 16,5 cm** (para células de 18 × 18 cm), chassi em 3 patamares com espaçadores M3 (15 mm e 30 mm), 2× motores N20 com rodas emborrachadas de 34 mm e esfera deslizante (*ball caster*).
+
 ## Organização da pasta
 
 | Diretório | Conteúdo |

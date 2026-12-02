@@ -118,3 +118,8 @@ Sem a variável nada é escrito em `docs/`, para o CI e as execuções do dia a 
 ## No CI
 
 O job `e2e` do [ci.yml](../../.github/workflows/ci.yml) roda a suíte em todo Pull Request com um PostgreSQL de serviço. Se um teste falhar, ele é repetido uma vez; se passar na segunda, aparece como **flaky** no relatório, e isso é sinal para corrigir o teste, não para ignorar. O relatório HTML (com trace, print e vídeo das falhas) fica nos artefatos da execução, como `playwright-report`.
+
+## Documentação Relacionada
+- [Simulação e Validação de Algoritmos](../../docs/simulacao.md)
+- [Metodologia e Rotina de Testes de Software](../../docs/gestao/METODOLOGIA.md)
+- [Roteiro de Testes Funcionais (4.4.6)](../../docs/4.4.6%20-%20Roteiro%20de%20testes%20funcionais.md)
