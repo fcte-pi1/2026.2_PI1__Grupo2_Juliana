@@ -1,8 +1,8 @@
 """Comandos para o console Wi-Fi do robô (porta 23, um caractere por comando).
 
 O IP vem da última conexão do robô em /ws/telemetria, então não há nada para
-configurar: com o robô conectado, abrir a corrida pelo painel já manda 'A'
-(corrida automática).
+configurar: com o robô conectado, abrir a corrida pelo painel já manda o
+tamanho do labirinto escolhido e 'A' (corrida automática).
 """
 
 import ipaddress
@@ -22,6 +22,16 @@ def registrar_ip(host: str | None) -> None:
     except ValueError:
         return  # cliente de teste ("testclient") ou sem endereço
     ip_robo = host
+
+
+# Comando do console que fixa o labirinto no robô (largura x altura no mapa,
+# como no painel). O robô converte para células à frente e ao lado pela borda.
+COMANDO_TAMANHO = {(4, 4): "4", (8, 4): "8", (12, 4): "2"}
+
+
+def comando_tamanho(largura: int, altura: int) -> str:
+    """Comando do tamanho do labirinto; vazio se o robô não conhece esse tamanho."""
+    return COMANDO_TAMANHO.get((largura, altura), "")
 
 
 def enviar(comando: str) -> bool:

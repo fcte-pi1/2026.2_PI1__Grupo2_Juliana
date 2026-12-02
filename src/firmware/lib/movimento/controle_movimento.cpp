@@ -109,10 +109,13 @@ void ControleMovimento::reiniciar(const EntradaMovimento &e, float rumoGraus)
     estado_ = MOV_OCIOSO;
 }
 
-void ControleMovimento::andar(float mm, float rumoGraus, float lateralInicialMm, bool corrigirPeloFundo)
+void ControleMovimento::andar(float mm, float rumoGraus, float lateralInicialMm, bool corrigirPeloFundo,
+                              bool pararPelaFrente, bool passagemLivre)
 {
+    passagemLivre_ = passagemLivre;
     alvoMm_ = mm;
     corrigirPeloFundo_ = corrigirPeloFundo;
+    pararPelaFrente_ = pararPelaFrente;
     lateral_ = lateralInicialMm;
     rumoAlvo_ = normalizarGraus(rumoGraus);
     estado_ = MOV_ANDANDO;
@@ -170,6 +173,8 @@ void ControleMovimento::comecar(const EntradaMovimento &e)
     ambasParadasDesde_ = 0;
     inicioE_ = e.encoderEsquerdo;
     inicioD_ = e.encoderDireito;
+    for (uint8_t i = 0; i < 3; i++)
+        distanciaInicio_[i] = e.distancia_mm[i];
     inicio_ = e.agora_ms;
     ultimoPulso_ = e.agora_ms;
     dentro_ = false;
@@ -239,6 +244,14 @@ void ControleMovimento::reforcarRodasParadas(const EntradaMovimento &e, SaidaMov
     const float limite = p_.trancoGiro > p_.potenciaArranqueMaxima ? p_.trancoGiro : p_.potenciaArranqueMaxima;
     bool paradaE = s.esquerdo != 0 && e.agora_ms - ultimoPulsoE_ > p_.rodaParadaMs;
     bool paradaD = s.direito != 0 && e.agora_ms - ultimoPulsoD_ > p_.rodaParadaMs;
+    if (estado_ == MOV_ANDANDO && ((p_.pararReAoTravar && alvoMm_ < 0) || (p_.pararFrenteAoTravar && alvoMm_ > 0)) &&
+        (paradaE || paradaD) &&
+        fabsf(percorrido_) > RE_SAIU_DO_LUGAR_MM)
+    {
+        terminar(MOV_BLOQUEADO);
+        s = {0, 0, true};
+        return;
+    }
     // As duas rodas travadas juntas (robô engatado numa emenda do piso ou
     // encostado): depois de 300 ms, um tranco curto forte nas duas, acima do
     // reforço. Labirinto novo, 24/11/2026: em (2,0), reto e centrado, as duas
@@ -409,10 +422,15 @@ SaidaMovimento ControleMovimento::andando(const EntradaMovimento &e)
     // Parede na frente: a distância medida corrige o erro acumulado dos
     // encoders e garante o robô parado no centro da célula (CT-SE05).
     usouFrente_ = false;
-    if (sentido > 0 && p_.frontalCentroMm > 0 && leituraValida(e.distancia_mm[FRENTE]))
+    if (pararPelaFrente_ && sentido > 0 && p_.frontalCentroMm > 0 && leituraValida(e.distancia_mm[FRENTE]))
     {
         float pelaFrente = (float)e.distancia_mm[FRENTE] - p_.frontalCentroMm;
-        if (pelaFrente < restante + JANELA_FRENTE_MM)
+        // Passagem já atravessada: leitura mais perto que o destino além da
+        // janela é pilastra vista de lado. Saindo do beco (1,2) a frente
+        // oscilava 64-126 mm, a reta parava "na parede" e virava 40 s de
+        // recuperações (corrida das 19:55, 30/11/2026).
+        const bool pilastra = passagemLivre_ && pelaFrente < restante - JANELA_FRENTE_MM;
+        if (pelaFrente < restante + JANELA_FRENTE_MM && !pilastra)
         {
             restante = pelaFrente;
             usouFrente_ = true;
@@ -421,7 +439,10 @@ SaidaMovimento ControleMovimento::andando(const EntradaMovimento &e)
 
     // Parede perto demais na frente: para já, calibrado ou não. Conta como
     // célula andada só se já passou da metade.
-    if (sentido > 0 && frenteMuitoPerto(e))
+    const bool alemDoCentro = p_.frontalCentroMm > p_.folgaFrenteAndandoMm && e.parede[FRENTE] &&
+                              leituraValida(e.distancia_mm[FRENTE]) &&
+                              e.distancia_mm[FRENTE] < p_.frontalCentroMm - p_.folgaFrenteAndandoMm;
+    if (sentido > 0 && (frenteMuitoPerto(e) || alemDoCentro))
     {
         usouFrente_ = true;
         restante = 0;
@@ -431,7 +452,11 @@ SaidaMovimento ControleMovimento::andando(const EntradaMovimento &e)
     {
         // Parou pela parede antes de andar meia célula: tem parede onde o mapa
         // achava que não havia. Não conta como célula andada.
-        if (usouFrente_ && percorrido_ < fabsf(alvoMm_) / 2)
+        // Com chegadaPelaFrenteFaltaMaxMm (robô de verdade): faltando mais
+        // que isso, a "parede" é pilastra vista torta ou obstáculo (corrida
+        // 855: parou com 113 de 180 mm, contou a célula e o mapa descolou).
+        const float faltaMax = p_.chegadaPelaFrenteFaltaMaxMm > 0 ? p_.chegadaPelaFrenteFaltaMaxMm : fabsf(alvoMm_) / 2;
+        if (usouFrente_ && percorrido_ < fabsf(alvoMm_) - faltaMax)
             return terminar(MOV_BLOQUEADO);
         return terminar(MOV_CONCLUIDO);
     }
@@ -456,7 +481,24 @@ SaidaMovimento ControleMovimento::andando(const EntradaMovimento &e)
         fonteRef_ = 0; // o rumo pela parede também recomeça
     }
     medidaAnterior_ = medida;
-    temLateral_ = fonte != 0 && fabsf(percorrido_ - trocaFonte_) >= p_.estabilizarParedeMm &&
+    // Repulsão imediata: se um lado com parede estiver muito perto (< distanciaPerigoLateralMm),
+    // não espera estabilizarParedeMm para desviar antes de raspar.
+    bool perigoEsq = e.parede[ESQ] && leituraValida(e.distancia_mm[ESQ]) && e.distancia_mm[ESQ] < p_.distanciaPerigoLateralMm;
+    bool perigoDir = e.parede[DIR] && leituraValida(e.distancia_mm[DIR]) && e.distancia_mm[DIR] < p_.distanciaPerigoLateralMm;
+    bool perigoLateral = (perigoEsq || perigoDir) && (p_.esquerdaCentroMm > 0 || p_.direitaCentroMm > 0);
+    // Vigia (robô de verdade, pedido da equipe, 30/11/2026): mesmo com a
+    // repulsão, um lado abaixo de colisaoLateralMm é o robô indo de encontro à
+    // parede ou à pilastra. Para já: quem chama volta ao centro da célula de
+    // partida, endireita e tenta de novo, em vez de seguir empurrando e enganchar.
+    // Só depois de sair do lugar e chegando mais perto que na largada: começando
+    // perto (fim de um giro), é andando que a repulsão o afasta; antes travava
+    // sem andar nada e repetia até desistir (corrida 172, (2,0)).
+    if (p_.colisaoLateralMm > 0 && fabsf(percorrido_) > COLISAO_DEPOIS_DE_MM)
+        for (uint8_t lado = ESQ; lado <= DIR; lado += DIR - ESQ)
+            if (e.parede[lado] && leituraValida(e.distancia_mm[lado]) && e.distancia_mm[lado] < p_.colisaoLateralMm &&
+                e.distancia_mm[lado] + COLISAO_APROXIMOU_MM < distanciaInicio_[lado])
+                return terminar(MOV_BLOQUEADO);
+    temLateral_ = fonte != 0 && (perigoLateral || fabsf(percorrido_ - trocaFonte_) >= p_.estabilizarParedeMm) &&
                   fabsf(medida) <= p_.lateralMaximoMm;
     if (temLateral_)
         erroLateral_ = medida;
@@ -506,12 +548,26 @@ SaidaMovimento ControleMovimento::girando(const EntradaMovimento &e)
     float saiu = fabsf((float)(e.encoderEsquerdo - inicioE_ + e.encoderDireito - inicioD_)) / 2 / p_.pulsosPorMm;
     if (frenteMuitoPerto(e) && (saiu > p_.pivoMaximoMm || e.distancia_mm[FRENTE] < p_.distanciaMinimaFrenteGiroMm))
         return terminar(MOV_BLOQUEADO);
+    for (uint8_t lado = ESQ; lado <= DIR; lado += DIR - ESQ) // os dois lados
+        if (p_.distanciaMinimaLadoGiroMm && leituraValida(e.distancia_mm[lado]) &&
+            e.distancia_mm[lado] < p_.distanciaMinimaLadoGiroMm)
+            return terminar(MOV_BLOQUEADO);
     if (!vigiar(e))
         return {0, 0, true};
     float p = fabsf(erro) * p_.ganhoGiro;
     const float minima = erro < 0 ? p_.potenciaGiroMinimaDireita : p_.potenciaGiroMinima;
     p = p < minima ? minima : p;
     p = p > p_.potenciaGiroMaxima ? p_.potenciaGiroMaxima : p;
+    // Pulso inicial de arranque (kickstart): vence o atrito estático das duas
+    // rodas juntas nos primeiros ms do giro antes que uma trave e pivote.
+    if (p_.kickstartGiroMs > 0 && e.agora_ms - inicio_ < p_.kickstartGiroMs &&
+        e.encoderEsquerdo == inicioE_ && e.encoderDireito == inicioD_)
+    {
+        float tetoKick = fminf(p_.potenciaGiroMaxima, p_.potenciaArranqueMaxima);
+        float kick = fminf(p_.kickstartGiroPotencia, tetoKick);
+        if (kick > p)
+            p = kick;
+    }
     correcao_ = sinal(erro) * p;
     // As duas rodas o mesmo tanto: a adiantada perde potência, a atrasada ganha.
     float aE = fabsf((float)(e.encoderEsquerdo - inicioE_)) / p_.pulsosPorMm;

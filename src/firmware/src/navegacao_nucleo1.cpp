@@ -68,8 +68,10 @@ public:
         y_ = (uint8_t)(y_ + deslocamentoY(d));
         return true;
     }
+    NUCLEO1 uint32_t agoraMs() override { return relogio_ += 1000; } // 1 s por consulta
 
 private:
+    uint32_t relogio_ = 0;
     NUCLEO1 void revelar(Labirinto &m, Direcao d)
     {
         if (gabarito_.temParede(x_, y_, d))

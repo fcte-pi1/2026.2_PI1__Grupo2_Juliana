@@ -33,3 +33,10 @@ def test_envia_o_comando_ao_console(monkeypatch):
     servidor.close()
     console_robo.ip_robo = None
     assert recebido == [b"A"]
+
+
+def test_tamanho_do_labirinto_vira_comando_do_robo():
+    assert console_robo.comando_tamanho(4, 4) == "4"
+    assert console_robo.comando_tamanho(8, 4) == "8"
+    assert console_robo.comando_tamanho(12, 4) == "2"
+    assert console_robo.comando_tamanho(5, 5) == ""
