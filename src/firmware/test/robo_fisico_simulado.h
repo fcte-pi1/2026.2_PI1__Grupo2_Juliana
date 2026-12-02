@@ -126,6 +126,9 @@ public:
     float zonaMortaDireita = ZONA_MORTA;
     // Rodas presas (robô entalado) até esse instante (ms).
     uint32_t rodasPresasAte = 0;
+    // Rodas patinando até esse instante (ms): os encoders contam e o robô não
+    // sai do lugar (traseira enganchada numa pilastra, corrida 827).
+    uint32_t patinaAte = 0;
     uint32_t abortarEm_ = 0;
     float maiorErroLateralDepois_ = 0; // depois do primeiro segundo de movimento
 
@@ -174,7 +177,12 @@ private:
         float nx = x_ + v * cosf(phi_) * dt;
         float ny = y_ + v * sinf(phi_) * dt;
         float nphi = phi_ + w * dt;
-        if (encosta(nx, ny))
+        if (agora_ < patinaAte)
+        {
+            pulsosE_ += velE_ * dt * pulsosPorMm_;
+            pulsosD_ += velD_ * dt * pulsosPorMm_ * escalaEncoderDireito;
+        }
+        else if (encosta(nx, ny))
         {
             // Encostou: o robô não sai do lugar e as rodas travam.
             colisoes_++;

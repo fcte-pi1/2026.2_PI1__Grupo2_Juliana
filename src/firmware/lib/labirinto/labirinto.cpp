@@ -19,19 +19,8 @@ NUCLEO1 bool Labirinto::iniciar(uint8_t largura, uint8_t altura, Direcao orienta
         return false;
     largura_ = largura;
     altura_ = altura;
-    memset(paredes_, 0, sizeof(paredes_));
     memset(visitada_, 0, sizeof(visitada_));
-
-    for (uint8_t x = 0; x < largura_; x++)
-    {
-        gravarLado(x, 0, SUL, true);
-        gravarLado(x, altura_ - 1, NORTE, true);
-    }
-    for (uint8_t y = 0; y < altura_; y++)
-    {
-        gravarLado(0, y, OESTE, true);
-        gravarLado(largura_ - 1, y, LESTE, true);
-    }
+    esquecerParedesInternas();
 
     x_ = 0;
     y_ = 0;
@@ -58,7 +47,32 @@ NUCLEO1 bool Labirinto::iniciarNaLargada(LadoBorda borda, uint8_t celulasAFrente
     }
 }
 
+// Borda à esquerda ou à frente e à direita: o lado é a largura e a frente, a
+// altura; nas outras duas, ao contrário (ver iniciarNaLargada).
+void Labirinto::celulasNaLargada(LadoBorda borda, uint8_t largura, uint8_t altura, uint8_t &celulasAFrente,
+                                 uint8_t &celulasAoLado)
+{
+    const bool ladoEhLargura = borda == BORDA_ESQUERDA || borda == BORDA_FRENTE_DIREITA;
+    celulasAFrente = ladoEhLargura ? altura : largura;
+    celulasAoLado = ladoEhLargura ? largura : altura;
+}
+
 NUCLEO1 void Labirinto::marcarParede(uint8_t x, uint8_t y, Direcao d) { gravar(x, y, d, true); }
+
+NUCLEO1 void Labirinto::esquecerParedesInternas()
+{
+    memset(paredes_, 0, sizeof(paredes_));
+    for (uint8_t x = 0; x < largura_; x++)
+    {
+        gravarLado(x, 0, SUL, true);
+        gravarLado(x, altura_ - 1, NORTE, true);
+    }
+    for (uint8_t y = 0; y < altura_; y++)
+    {
+        gravarLado(0, y, OESTE, true);
+        gravarLado(largura_ - 1, y, LESTE, true);
+    }
+}
 
 NUCLEO1 void Labirinto::marcarAberta(uint8_t x, uint8_t y, Direcao d) { gravar(x, y, d, false); }
 
@@ -100,6 +114,16 @@ NUCLEO1 bool Labirinto::avancar()
 }
 
 NUCLEO1 void Labirinto::girar(Direcao nova) { orientacao_ = nova; }
+
+NUCLEO1 bool Labirinto::reposicionar(uint8_t x, uint8_t y)
+{
+    if (!dentro(x, y))
+        return false;
+    x_ = x;
+    y_ = y;
+    marcarVisitada(x_, y_);
+    return true;
+}
 
 NUCLEO1 void Labirinto::marcarVisitada(uint8_t x, uint8_t y)
 {

@@ -17,7 +17,6 @@ NUCLEO1 void ModoAutomatico::iniciar()
     estado_ = ESTADO_CALIBRANDO;
     motivo_ = SEM_FALHA;
     passos_ = 0;
-    falhasMover_ = 0;
     viagens_ = 0;
     tamanhoRota_ = 0;
     indiceRota_ = 0;
@@ -49,6 +48,7 @@ NUCLEO1 EstadoRobo ModoAutomatico::passo()
         }
         mapa_.marcarVisitada(mapa_.x(), mapa_.y());
         robo_.sentir(mapa_);
+        ultimoAvancoMs_ = robo_.agoraMs();
         estado_ = ESTADO_EXPLORANDO;
         if (mapa_.noObjetivo())
             chegouAoObjetivo();
@@ -69,8 +69,9 @@ NUCLEO1 EstadoRobo ModoAutomatico::passo()
     case ESTADO_RAPIDO:
         if (indiceRota_ >= tamanhoRota_)
         {
-            // A rota acabou fora do objetivo: o mapa estava errado.
-            falhar(FALHA_SEM_CAMINHO);
+            // A rota acabou fora do objetivo: o mapa estava errado. Volta a
+            // explorar até o objetivo em vez de desistir.
+            estado_ = ESTADO_EXPLORANDO;
             break;
         }
         if (andar(rota_[indiceRota_]))
@@ -103,7 +104,16 @@ NUCLEO1 void ModoAutomatico::navegarAte(uint8_t x, uint8_t y)
     mapa_.definirObjetivo(objetivoX_, objetivoY_);
     if (!temCaminho)
     {
-        falhar(FALHA_SEM_CAMINHO);
+        if (insistiuDemais())
+        {
+            falhar(FALHA_SEM_CAMINHO);
+            return;
+        }
+        // Paredes falsas (lidas depois de bater ou torto) fecharam o mapa
+        // (corrida 212, 30/11/2026, em (2,0)): esquece as paredes de dentro,
+        // relê as da célula e continua explorando.
+        mapa_.esquecerParedesInternas();
+        robo_.sentir(mapa_);
         return;
     }
     andar(d);
@@ -126,16 +136,21 @@ NUCLEO1 bool ModoAutomatico::andar(Direcao d)
         mapa_.marcarAberta(x0, y0, d);
         mapa_.avancar();
         passos_++;
-        falhasMover_ = 0;
+        ultimoAvancoMs_ = robo_.agoraMs();
         robo_.sentir(mapa_);
         return true;
     }
     // Não andou: relê os sensores (pode haver parede nova) e tenta de novo
     // no próximo passo, com o Flood Fill recalculado.
     robo_.sentir(mapa_);
-    if (++falhasMover_ >= MAX_TENTATIVAS_MOVER)
+    if (insistiuDemais())
         falhar(FALHA_MOVIMENTO);
     return false;
+}
+
+NUCLEO1 bool ModoAutomatico::insistiuDemais()
+{
+    return robo_.agoraMs() - ultimoAvancoMs_ >= INSISTENCIA_MS;
 }
 
 NUCLEO1 void ModoAutomatico::chegouAoObjetivo()

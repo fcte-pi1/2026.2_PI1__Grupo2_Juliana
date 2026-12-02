@@ -1,6 +1,7 @@
 #include <unity.h>
 
 #include "filtro_distancia.h"
+#include "filtro_encoder.h"
 
 // As séries abaixo vieram da bancada de 10/11/2026 (teste_vl53, 3 VL53L0X
 // pelo USB). Ruído medido: ±3–5 mm com o alvo parado.
@@ -196,6 +197,29 @@ void test_limiares_recusa_medidas_ruins() {
     TEST_ASSERT_FALSE(calcularLimiares(60, 80).ok);             // parede não foi tirada
 }
 
+// Corrida de 28/11/2026: o encoder direito pulou de +3900 para -1932 numa
+// leitura (ruído; o log calculou -2 m/s) e o robô girou "maluco" atrás de um
+// rumo que não existia. Salto maior que a roda consegue girar no intervalo é
+// descartado; o movimento de verdade passa inteiro.
+void test_filtro_encoder_descarta_salto_impossivel()
+{
+    FiltroEncoder f;
+    TEST_ASSERT_EQUAL_INT32(100, f.atualizar(100, 0));
+    TEST_ASSERT_EQUAL_INT32(130, f.atualizar(130, 10));   // 3000 pulsos/s: real
+    TEST_ASSERT_EQUAL_INT32(130, f.atualizar(-5700, 20)); // salto: descartado
+    TEST_ASSERT_EQUAL_INT32(160, f.atualizar(-5670, 30)); // segue dali, sem o salto
+    TEST_ASSERT_EQUAL_UINT32(1, f.saltos());
+}
+
+void test_filtro_encoder_volta_a_zero_quando_os_encoders_sao_zerados()
+{
+    FiltroEncoder f;
+    f.atualizar(500, 0);
+    f.atualizar(-9000, 10); // salto descartado
+    TEST_ASSERT_EQUAL_INT32(0, f.atualizar(0, 20)); // Encoders::zerar(): recomeça
+    TEST_ASSERT_EQUAL_INT32(20, f.atualizar(20, 30));
+}
+
 int main()
 {
     UNITY_BEGIN();
@@ -219,5 +243,7 @@ int main()
     RUN_TEST(test_sem_alvo_nunca_e_parede);
     RUN_TEST(test_configurar_corrige_limiares_invertidos);
     RUN_TEST(test_filtro_mais_detector_em_serie_com_pico);
+    RUN_TEST(test_filtro_encoder_descarta_salto_impossivel);
+    RUN_TEST(test_filtro_encoder_volta_a_zero_quando_os_encoders_sao_zerados);
     return UNITY_END();
 }

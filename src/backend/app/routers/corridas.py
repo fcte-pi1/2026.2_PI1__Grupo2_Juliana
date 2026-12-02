@@ -100,8 +100,10 @@ def criar_corrida(nova: NovaCorrida) -> dict:
             raise HTTPException(404, "labirinto não encontrado")
         except corridas.CorridaEmAndamento:
             raise HTTPException(409, "já existe uma corrida em andamento")
-    # O robô conectado começa a corrida automática; o 'inicio' dele se associa a esta corrida.
-    console_robo.enviar("A")
+    # O robô conectado usa o labirinto escolhido no painel e começa a corrida
+    # automática; o 'inicio' dele se associa a esta corrida.
+    tamanho = console_robo.comando_tamanho(detalhe["largura_celula"], detalhe["altura_celula"])
+    console_robo.enviar(tamanho + "A")
     return detalhe
 
 
