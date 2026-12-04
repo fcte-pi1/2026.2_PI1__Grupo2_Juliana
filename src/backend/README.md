@@ -169,3 +169,9 @@ O banco é um PostgreSQL 16 rodando em Docker. As tabelas seguem o Dicionário d
 | `migrations/versions/0004_*` | Índice que permite só uma corrida `em_andamento` por vez |
 | `migrations/versions/0005_*` | Remove a tabela `usuario` e a coluna `corrida.id_usuario` (autenticação fora do escopo) |
 | `tests/` | Testes das restrições de integridade (RNF07-S) |
+
+## Documentação Relacionada
+- [Arquitetura Sistêmica Integrada](../../docs/arquitetura-sistema.md)
+- [Contrato de Telemetria (4.4.7)](../../docs/4.4.7%20-%20Contrato%20de%20Telemetria.md)
+- [Simulação e Validação de Algoritmos](../../docs/simulacao.md)
+- [Checklist de Apresentação no Laboratório](../../docs/gestao/CHECKLIST_APRESENTACAO.md)

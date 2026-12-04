@@ -1,24 +1,23 @@
-# _Hardware_
+# Hardware e Eletrônica
 
-Esta pasta deverá armazenar arquivos referentes a:
+Esta pasta reúne os artefatos de **eletrônica e energia** do **Micromouse Grupo 2**: diagrama de blocos, esquemático elétrico, datasheets dos componentes e registros de testes de hardware.
 
-- Simulações de circuitos eletrônicos (alimentação, sensores, atuadores etc.): [Qucs](https://qucs.sourceforge.net/), [QSPICE](https://www.qorvo.com/design-hub/design-tools/interactive/qspice), [Fritzing](https://fritzing.org/), dentre outros.
-- Esquemáticos de circuitos: [KiCad](https://www.kicad.org/), Qucs, QSPICE.
-- Diagramas de bloco: [Canva](https://www.canva.com/pt_br/), [TikZ](https://tikz.net/).
-- _Datasheets_ de componentes eletrônicos, microcontroladores, _shields_ Arduino, motores etc.
-- Testes tabelados de circuitos: arquivos CSV, Excel.
-- Imagens PNG e JPEG de resultados práticos: fotos de testes reais, gráficos de resultados etc.
-- Outros arquivos referentes ao _hardware_ do projeto.
+## Arquitetura Eletrônica Resumida
+- **Microcontrolador:** ESP32-DEVKIT-V1 (`ESP32-WROOM-32`)
+- **Sensores de Distância:** 3× VL53L0X (ToF via I2C `SDA=21`, `SCL=22`, selecionados por `XSHUT` nos pinos `16`, `17` e `4`)
+- **Orientação e Odometria:** IMU BNO085 (`I2C`, `INT=19`, `RST=18`) + encoders nos motores N20 (`36/39` esquerda, `34/35` direita)
+- **Atuação:** Driver duplo DRV8833 (`25/26`, `27/33`, `SLEEP=32`) + 2× micromotores N20
+- **Alimentação:** Bateria LiPo 2S (7,4 V), conversores step-down MP1584 e monitor INA226
 
 > [!WARNING]
-> **Não acrescente código-fonte a esta pasta.** O código desenvolvido para microcontroladores e SOCs ([Arduino](https://www.arduino.cc/), [ESP32](https://www.espressif.com/), [Raspberry Pi](https://www.raspberrypi.com/)) deverá ser armazenado na pasta [src/firmware](../src/firmware/) deste repositório.
+> **Não acrescente código-fonte a esta pasta.** O firmware do ESP32 fica em [`src/firmware/`](../src/firmware/) e o mapeamento atualizado dos pinos da placa montada está em [`src/firmware/src/pinos.h`](../src/firmware/src/pinos.h).
 
 ---
 
-## Conteúdo desta pasta
+## Conteúdo desta Pasta
 
 > [!NOTE]
-> **Simulações:** Inicialmente foram realizadas algumas simulações básicas de circuitos apenas para fins de elicitação de requisitos, porém os arquivos de simulação foram perdidos.
+> **Simulações:** Inicialmente foram realizadas simulações básicas de circuitos para elicitação de requisitos, porém os arquivos originais de simulação foram perdidos.
 
 ### Diagramas e Esquemáticos
 
@@ -45,3 +44,9 @@ Esta pasta deverá armazenar arquivos referentes a:
 | [ina226.pdf](datasheets/ina226.pdf) | Monitor de corrente/potência INA226 |
 | [MP1584_r1.0-779241.pdf](datasheets/MP1584_r1.0-779241.pdf) | Regulador de tensão MP1584 |
 | [N20-Micro-Speed-Gear-Motor.pdf](datasheets/N20-Micro-Speed-Gear-Motor.pdf) | Micro motor N20 |
+
+## Documentação Relacionada
+- [Arquitetura Sistêmica Integrada](../docs/arquitetura-sistema.md)
+- [Projeto conceitual de energia](../docs/4.2%20-%20Projeto%20conceitual%20de%20energia.md) e [Testes de energia](../docs/7.2%20-%20Testes%20de%20energia.md)
+- [Projeto conceitual de hardware](../docs/4.3%20-%20Projeto%20conceitual%20de%20hardware.md) e [Testes de hardware](../docs/7.3%20-%20Testes%20de%20hardware.md)
+- [Pinagem real da placa montada](../src/firmware/src/pinos.h)
