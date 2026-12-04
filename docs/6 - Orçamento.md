@@ -20,7 +20,7 @@ Dessa forma, o cálculo final do custo de mão de obra para os 17 membros da equ
 | <span style="color: yellow;">**Serviços**</span> |  |  |  |
 | Impressão 3D – Suporte de motor | 4 | 20,00 | 17,50 |
 | Impressão 3D – Pedestais do labirinto | 25 | — | 62,50 |
-| Impressão 3D – 9× Coluna do labirinto (compra extra) | 9 | — | 25,00 |
+| Impressão 3D – Coluna do labirinto (compra extra) | 9 | — | 25,00 |
 | Chassi v2 – 1× Base do chassi + 1× Segundo andar (alteração de projeto) | 2 | — | 50,00 |
 | Fretes (compras iniciais e reposição) | — | — | 131,25 |
 | <span style="color: yellow;">**Equipamentos e Materiais**</span> |  |  |  |
@@ -32,13 +32,13 @@ Dessa forma, o cálculo final do custo de mão de obra para os 17 membros da equ
 | Rodas 34 mm p/ motor N20 | 2 | 24,65 | 30,21 |
 | Esfera deslizante (ball caster) | 2 | 11,98 | 11,98 |
 | Módulo Driver DRV8833 | 1 (+1 extra) | 17,90 | 34,00 |
-| Bateria LIPO 2S (7.4V) | 1 | 145,40 | 145,40 |
+| Bateria LiPo 2S (7,4 V) | 1 | 145,40 | 145,40 |
 | Carregador Imax B3 Pro | 1 | 51,11 | 51,89 |
 | Módulo Step-Down MP1584 | 2 (1 real) | 19,60 | 19,00 |
-| Botões Tacteis | 10 | 18,40 | 18,40 |
-| Resistores 330Ohms | 10 | 11,70 | 11,70 |
-| Capacitor Cerâmico 100nf 50v | 2 | 15,60 | 15,80 |
-| Capacitor Eletrolítico 220uf 16v | 10 | 12,08 | 12,08 |
+| Botões táteis | 10 | 18,40 | 18,40 |
+| Resistores 330 Ω | 10 | 11,70 | 11,70 |
+| Capacitor Cerâmico 100 nF 50 V | 2 | 15,60 | 15,80 |
+| Capacitor Eletrolítico 220 µF 16 V | 10 | 12,08 | 12,08 |
 | Placa ilhada (perfboard) e fios jumpers | 1 | 39,33 | 26,00 |
 | Kit de 40 cabos macho-fêmea (compra extra) | 1 | — | 9,99 |
 | Barras de 8 pinos fêmea empilhável | 10 | 18,80 | 18,67 |
@@ -52,5 +52,5 @@ Dessa forma, o cálculo final do custo de mão de obra para os 17 membros da equ
 | Labirinto de testes – Colchonete EVA | 1 | — | 43,00 |
 | Labirinto de testes – Chapa MDF | 1 | — | 24,50 |
 | Labirinto de testes – Papel Vinílico | 1 | — | 19,00 |
-| <span style="color: blue;">**SUBTOTAL MATERIAIS E SERVIÇOS**</span> |  | **796,10** | **1.319,85** |
-| <span style="color: blue;">**TOTAL**</span> |  | **90.879,44** | **91.403,19** |
+| <span style="color: blue;">**SUBTOTAL MATERIAIS E SERVIÇOS**</span> |  | **796,40** | **1.319,85** |
+| <span style="color: blue;">**TOTAL**</span> |  | **90.879,74** | **91.403,19** |
