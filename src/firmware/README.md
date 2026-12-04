@@ -131,3 +131,9 @@ pio test -e native
 gcovr -r . --filter lib/ .pio/build/native   # cobertura (pip install gcovr)
 ```
 O GitHub Actions roda os testes, a cobertura e a compilação para o ESP32 em todo Pull Request.
+
+## Documentação Relacionada
+- [Arquitetura Sistêmica Integrada](../../docs/arquitetura-sistema.md)
+- [Simulação e Validação de Algoritmos](../../docs/simulacao.md)
+- [Guia de Navegação Flood Fill](../../docs/guias/navegacao-flood-fill.md)
+- [Checklist de Apresentação no Laboratório](../../docs/gestao/CHECKLIST_APRESENTACAO.md)
